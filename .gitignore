@@ -1,0 +1,23 @@
+# 密钥与个人配置
+.env
+*.env
+
+# 运行时数据
+会话.json
+定时任务.json
+定时状态.json
+运行日志.txt
+脚本/
+图片/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# 系统
+.DS_Store
+Thumbs.db
+desktop.ini

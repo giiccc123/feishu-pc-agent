@@ -1,0 +1,1335 @@
+import base64
+import ctypes
+import hashlib
+import io
+import json
+import locale
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Callable, Optional
+
+import config
+
+IMAGE_PREFIX = "__IMAGE__"
+
+
+class _RECT(ctypes.Structure):
+    _fields_ = [
+        ("left", ctypes.c_long),
+        ("top", ctypes.c_long),
+        ("right", ctypes.c_long),
+        ("bottom", ctypes.c_long),
+    ]
+
+
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", ctypes.c_ulong),
+        ("rcMonitor", _RECT),
+        ("rcWork", _RECT),
+        ("dwFlags", ctypes.c_ulong),
+    ]
+
+# Windows 高 DPI：让截图坐标和点击坐标一致
+if sys.platform == "win32":
+    try:
+        import ctypes
+
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except Exception:
+        pass
+
+# (风险说明, 匹配规则)；命中任意一条就需要用户二次确认
+RISK_RULES = [
+    ("会删除文件或目录", r"(?i)\b(del|erase|rd|rmdir|remove-item|rm|rmtree)\s"),
+    ("会格式化磁盘或改分区", r"(?i)\b(format|diskpart|mkfs|fdisk|bcdedit|bootrec)\b"),
+    ("会关机、重启或注销", r"(?i)\b(shutdown|logoff|restart-computer|stop-computer)\b"),
+    ("会修改注册表", r"(?i)\breg(\.exe)?\s+(add|delete|import|restore)\b"),
+    ("会改动系统服务", r"(?i)\bsc(\.exe)?\s+(delete|stop|config|create)\b"),
+    ("会修改文件权限或所有者", r"(?i)\b(takeown|icacls|cacls|attrib)\b"),
+    ("会修改系统用户或用户组", r"(?i)\bnet(\.exe)?\s+(user|localgroup|group)\b"),
+    ("会动态执行代码", r"(?i)(-enc(odedcommand)?\b|invoke-expression|\biex\b|set-executionpolicy|start-process)"),
+    ("会结束其他进程", r"(?i)\b(taskkill|tskill)\b"),
+    ("会触碰系统目录", r"(?i)(%systemroot%|%windir%|c:\\windows|system32)"),
+    ("路径跳出了允许目录", r"(^|[\\/\s])\.\.([\\/\s]|$)"),
+    ("会写入其他磁盘或系统位置", r"(?i)>\s*[a-z]:"),
+    ("会访问网络共享路径", r"\\\\[^\\\s]"),
+]
+
+Approve = Callable[[str, str], bool]  # (命令, 风险说明) -> 是否允许
+
+TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "list_files",
+            "description": "列出某个文件夹里的文件和子目录。可以传相对工作目录的路径，也可以传允许目录内的绝对路径。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "目录路径，默认工作目录根路径"}
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_file",
+            "description": "读取允许目录内某个文本文件的内容",
+            "parameters": {
+                "type": "object",
+                "properties": {"path": {"type": "string", "description": "文件路径"}},
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "write_file",
+            "description": "把内容写入允许目录内的文件，不存在会自动创建，父目录也会自动建好",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "文件路径"},
+                    "content": {"type": "string", "description": "完整文本内容"},
+                },
+                "required": ["path", "content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_command",
+            "description": "在当前电脑上执行一条 shell 命令，返回输出。工作目录固定为工作目录根路径。",
+            "parameters": {
+                "type": "object",
+                "properties": {"command": {"type": "string", "description": "要执行的命令"}},
+                "required": ["command"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "find_app",
+            "description": "在桌面和开始菜单里按关键字搜索程序，返回候选路径。用户说“打开某某”但不知道路径时先用它。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "keyword": {"type": "string", "description": "程序名关键字，如 崩坏 或 Trae"}
+                },
+                "required": ["keyword"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "open_app",
+            "description": "打开一个程序或快捷方式。参数可以是 find_app 返回的完整路径，也可以是程序名关键字。打开游戏或游戏启动器时，把 elevated 设为 true，用 Windows 计划任务静默提权，避免弹 UAC。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "target": {"type": "string", "description": "完整路径或程序名"},
+                    "elevated": {
+                        "type": "boolean",
+                        "description": "是否用管理员权限静默启动（游戏启动器建议 true）",
+                    },
+                },
+                "required": ["target"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "screenshot",
+            "description": "截取当前整个屏幕并返回图片。用于观察界面上有什么。需要先开启接管模式。",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "mouse_click",
+            "description": "在屏幕坐标 (x, y) 处点击鼠标。坐标用最近一次截图里看到的像素坐标即可，截图会被缩放，程序会自动换算成真实屏幕坐标。需要先开启接管模式。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "x": {"type": "integer", "description": "横坐标"},
+                    "y": {"type": "integer", "description": "纵坐标"},
+                    "double": {"type": "boolean", "description": "是否双击，默认否"},
+                },
+                "required": ["x", "y"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "type_text",
+            "description": "在当前焦点处输入文字（支持中文，走剪贴板粘贴）。需要先开启接管模式。",
+            "parameters": {
+                "type": "object",
+                "properties": {"text": {"type": "string", "description": "要输入的文字"}},
+                "required": ["text"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "press_keys",
+            "description": "按组合键，例如 enter、esc、ctrl+s、alt+tab、win。需要先开启接管模式。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "keys": {"type": "string", "description": "用加号连接的按键，如 ctrl+shift+esc"}
+                },
+                "required": ["keys"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "scroll",
+            "description": "滚动鼠标滚轮，正数向上、负数向下，例如 -5。需要先开启接管模式。",
+            "parameters": {
+                "type": "object",
+                "properties": {"amount": {"type": "integer", "description": "滚动格数"}},
+                "required": ["amount"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "find_element",
+            "description": "用 Windows UI Automation 在界面里按控件名称查找按钮、菜单、输入框，返回它们的类型和屏幕中心坐标。比截图更准更快。注意：游戏画面（DirectX 自绘）查不到，游戏要用截图。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "控件名称或其中一部分，如 签到、开始游戏"},
+                    "control_type": {
+                        "type": "string",
+                        "description": "可选，限定控件类型，如 Button、Edit、MenuItem",
+                    },
+                },
+                "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "click_element",
+            "description": "按控件名称找到按钮并点击它的中心，比截图算坐标更可靠。游戏内按钮查不到，游戏请用 screenshot + mouse_click。需要先开启接管模式。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "控件名称或其中一部分"},
+                    "control_type": {
+                        "type": "string",
+                        "description": "可选，限定控件类型，如 Button、Edit",
+                    },
+                },
+                "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_macro",
+            "description": "回放之前录制好的操作脚本（例如每日签到流程）。回放时会逐步核对画面，界面一变就停下。只在用户明确要求跑某个脚本时使用。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "脚本名称，例如 崩坏3签到"},
+                    "verify": {
+                        "type": "boolean",
+                        "description": "是否核对画面，默认 true，不要关",
+                    },
+                },
+                "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "send_screenshot",
+            "description": "截取当前屏幕并直接发到用户的飞书。用户说「截图发我」「截个屏给我看」时用这个，不要自己存文件再发。",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "view_image",
+            "description": "查看本地图片文件的内容（截图、下载的图、生成的图表）。想看图片长什么样就用它，不要用 PIL 反复读尺寸。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "图片路径，可以是相对工作目录的路径",
+                    }
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "download_images",
+            "description": "按关键词上网搜图并下载到本地，返回图片路径。做 PPT、文档需要配图时用。不需要高清，够看即可。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "图片关键词，例如 赛博朋克城市"},
+                    "count": {"type": "integer", "description": "下载几张，默认 3，最多 8"},
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "web_search",
+            "description": "上网搜索，返回若干条结果（标题、网址、摘要）。查资料、找资源、看新闻都先用它，再用 fetch_url 打开具体页面细看。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "搜索关键词"},
+                    "count": {
+                        "type": "integer",
+                        "description": "返回几条，默认 5",
+                    },
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "fetch_url",
+            "description": "抓取一个网页或接口地址的文字内容。用于查资料、读文档、看新闻。返回纯文本。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "完整网址，以 http:// 或 https:// 开头"},
+                    "max_chars": {
+                        "type": "integer",
+                        "description": "最多返回多少字，默认 4000",
+                    },
+                },
+                "required": ["url"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_trae",
+            "description": "调用电脑上的 TRAE CLI（traecli）执行一个任务，例如生成 PPT、写代码、整理文档。它会自己写代码并运行，把文件存到工作目录。适合比较复杂、需要多步编码的产出。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "prompt": {
+                        "type": "string",
+                        "description": "交给 TRAE 的完整需求，要写清楚产物路径和格式",
+                    },
+                    "workdir": {
+                        "type": "string",
+                        "description": "工作目录，默认就是配置里的工作目录",
+                    },
+                    "timeout": {
+                        "type": "integer",
+                        "description": "最多等多少秒，默认 600，最大 1800",
+                    },
+                },
+                "required": ["prompt"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "send_file",
+            "description": "把电脑上的文件发送到用户的飞书。用户说「发我」「发到手机」时用这个。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "文件路径，可以是相对工作目录的路径",
+                    }
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "wait_process",
+            "description": "等待某个程序进程出现，用于点完开始游戏后确认游戏真的起来了。最多 120 秒。返回是否出现，以及等待期间新冒出来的进程名。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "keyword": {
+                        "type": "string",
+                        "description": "进程名关键字，如 BH3、崩坏；留空则只报告新出现的进程",
+                    },
+                    "timeout": {"type": "integer", "description": "最多等多少秒，默认 60"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "wait",
+            "description": "等待若干秒，用于等程序启动或界面加载。最多 30 秒。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "seconds": {"type": "integer", "description": "秒数，1 到 30"}
+                },
+                "required": ["seconds"],
+            },
+        },
+    },
+]
+
+
+def _resolve(path: str) -> Path:
+    raw = Path(path) if path else Path(".")
+    target = (config.WORKSPACE / raw if not raw.is_absolute() else raw).resolve()
+    for root in config.ALLOWED_DIRS:
+        if target.is_relative_to(root):
+            return target
+    allowed = "；".join(str(r) for r in config.ALLOWED_DIRS)
+    raise ValueError(f"路径越界，只允许操作这些目录：{allowed}")
+
+
+def is_risky(command: str) -> Optional[str]:
+    """命中高风险规则时返回风险说明，否则返回 None。"""
+    for reason, pattern in RISK_RULES:
+        if re.search(pattern, command):
+            return reason
+
+    for match in re.finditer(r"(?i)[a-z]:\\[^\s\"']*", command):
+        try:
+            target = Path(match.group(0))
+        except (ValueError, OSError):
+            continue
+        if not any(target.is_relative_to(root) for root in config.ALLOWED_DIRS):
+            return "会访问允许目录之外的磁盘路径"
+
+    return None
+
+
+def _clip(text: str) -> str:
+    if len(text) <= config.MAX_OUTPUT:
+        return text
+    return text[: config.MAX_OUTPUT] + f"\n...(输出过长，已截断，共 {len(text)} 字符)"
+
+
+def _decode(data: bytes) -> str:
+    for encoding in ("utf-8", locale.getpreferredencoding(False)):
+        try:
+            return data.decode(encoding)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return data.decode("utf-8", errors="replace")
+
+
+def _list_files(path: str) -> str:
+    target = _resolve(path)
+    if not target.is_dir():
+        return f"不是文件夹: {target}"
+    entries = []
+    for item in sorted(target.iterdir(), key=lambda p: (p.is_file(), p.name.lower())):
+        entries.append(f"{'[目录]' if item.is_dir() else '[文件]'} {item.name}")
+    return "\n".join(entries) or "（空目录）"
+
+
+def _read_file(path: str) -> str:
+    target = _resolve(path)
+    if not target.is_file():
+        return f"文件不存在: {target}"
+    return _clip(_decode(target.read_bytes()))
+
+
+def _write_file(path: str, content: str) -> str:
+    target = _resolve(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content, encoding="utf-8")
+    return f"已写入 {target}（{len(content)} 字符）"
+
+
+def _run_command(command: str, approve: Optional[Approve]) -> str:
+    reason = is_risky(command)
+    if reason and approve is not None:
+        if not approve(command, reason):
+            return (
+                f"用户拒绝执行这条命令（风险：{reason}）。不要原样重试，"
+                f"改用更安全的做法，或把需要手动执行的命令告诉用户。"
+            )
+
+    try:
+        proc = subprocess.run(
+            command,
+            shell=True,
+            cwd=str(config.WORKSPACE),
+            capture_output=True,
+            timeout=config.COMMAND_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        return f"命令超时（>{config.COMMAND_TIMEOUT}s）：{command}"
+    output = _decode(proc.stdout) + _decode(proc.stderr)
+    output = output.strip() or "（无输出）"
+    return _clip(f"退出码 {proc.returncode}\n{output}")
+
+
+def _app_dirs() -> list[Path]:
+    home = Path.home()
+    dirs = [
+        Path(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs"),
+        home / "AppData" / "Roaming" / "Microsoft" / "Windows" / "Start Menu" / "Programs",
+        home / "Desktop",
+        home / "OneDrive" / "Desktop",
+        Path(r"C:\Users\Public\Desktop"),
+    ]
+    return [d for d in dirs if d.is_dir()]
+
+
+def _find_app(keyword: str) -> str:
+    keyword = keyword.lower().strip()
+    if not keyword:
+        return "关键字不能为空"
+    hits: list[str] = []
+    for directory in _app_dirs():
+        for item in directory.rglob("*"):
+            if item.suffix.lower() not in (".lnk", ".exe", ".url"):
+                continue
+            if keyword in item.stem.lower():
+                hits.append(str(item))
+                if len(hits) >= 15:
+                    break
+        if len(hits) >= 15:
+            break
+    if not hits:
+        return f"没找到包含「{keyword}」的程序，可以让用户提供完整路径"
+    return "\n".join(hits)
+
+
+def _open_app(target: str, elevated: bool = False) -> str:
+    target = target.strip().strip('"')
+    candidate = Path(target)
+
+    if candidate.is_file():
+        path = candidate
+    else:
+        found = _find_app(target).splitlines()
+        if not found or found[0].startswith("没找到"):
+            return f"没找到程序「{target}」。先用 find_app 搜索，或让用户提供完整路径。"
+        path = Path(found[0])
+
+    if not path.exists():
+        return f"路径不存在: {path}"
+
+    if elevated or any(
+        key in str(path).lower() or key in path.name.lower() for key in config.ELEVATED_APPS
+    ):
+        if os.name == "nt":
+            return _open_via_task(path)
+        elevated = False
+
+    if hasattr(os, "startfile"):
+        os.startfile(str(path))
+        note = "" if _is_admin() else "（注意：当前程序不是管理员权限，这个程序可能会弹 UAC 确认）"
+        return f"已打开 {path.name}{note}"
+    return f"当前系统不支持自动打开程序（{path.name}）"
+
+
+def _resolve_lnk(path: Path) -> tuple[Path, str]:
+    """解析快捷方式，返回 (真实程序路径, 启动参数)。"""
+    if path.suffix.lower() != ".lnk":
+        return path, ""
+    try:
+        proc = subprocess.run(
+            [
+                "powershell",
+                "-NoProfile",
+                "-Command",
+                f"$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{path}');"
+                " $s.TargetPath + '|' + $s.Arguments",
+            ],
+            capture_output=True,
+            timeout=15,
+        )
+        out = _decode(proc.stdout).strip()
+        if "|" in out:
+            target, args = out.split("|", 1)
+            if target and Path(target).exists():
+                return Path(target), args.strip()
+    except Exception:
+        pass
+    return path, ""
+
+
+def _uac_active() -> bool:
+    """系统里只要有 consent.exe 在跑，说明屏幕上正挂着 UAC 确认框。"""
+    if os.name != "nt":
+        return False
+    try:
+        proc = subprocess.run(
+            'tasklist /FI "IMAGENAME eq consent.exe" /NH',
+            shell=True,
+            capture_output=True,
+            timeout=15,
+        )
+        return "consent.exe" in _decode(proc.stdout).lower()
+    except Exception:
+        return False
+
+
+def _open_via_task(path: Path) -> str:
+    """用计划任务以最高权限启动，绕过 UAC 弹窗。需要本程序自身是管理员。"""
+    if not _is_admin():
+        return "当前程序不是管理员权限，无法创建高权限计划任务。请先用「以管理员身份运行」启动。"
+
+    real, args = _resolve_lnk(path)
+    token = hashlib.md5(str(real).encode("utf-8")).hexdigest()[:8]
+    name = f"fpa-open-{token}"
+    tr = f'\\"{real}\\"' + (f" {args}" if args else "")
+    create = (
+        f'schtasks /Create /TN "{name}" /TR "{tr}" '
+        f"/SC ONCE /SD 2030/01/01 /ST 00:00 /RL HIGHEST /IT /F"
+    )
+    proc = subprocess.run(create, shell=True, capture_output=True, timeout=30)
+    if proc.returncode != 0:
+        detail = (_decode(proc.stdout) + _decode(proc.stderr)).strip()
+        return f"计划任务创建失败（退出码 {proc.returncode}）：{detail[:300]}"
+
+    run = subprocess.run(
+        f'schtasks /Run /TN "{name}"', shell=True, capture_output=True, timeout=30
+    )
+    if run.returncode != 0:
+        detail = (_decode(run.stdout) + _decode(run.stderr)).strip()
+        return f"计划任务启动失败（退出码 {run.returncode}）：{detail[:300]}"
+
+    time.sleep(2)
+    if _uac_active():
+        return (
+            f"已用管理员权限启动 {real.name}，但检测到系统中仍有 UAC 确认框（consent.exe），"
+            f"说明还被权限弹窗挡着。请让用户手动点一下「是」，点完再截图。"
+        )
+    return f"已用管理员权限启动 {real.name}，系统里没有检测到 UAC 弹窗。"
+
+
+def _is_admin() -> bool:
+    try:
+        import ctypes
+
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def _pyautogui():
+    try:
+        import pyautogui
+    except ImportError as exc:
+        raise RuntimeError("缺少依赖，请运行：pip install pyautogui pyperclip") from exc
+    pyautogui.FAILSAFE = True
+    pyautogui.PAUSE = 0.2
+    return pyautogui
+
+
+# 最近一次截图的原点与缩放比，用于把模型给的坐标换算回真实屏幕坐标
+_CAPTURE = {"origin": (0, 0), "scale": 1.0}
+_LAST_SHOT = Path(tempfile.gettempdir()) / "fpa_last_screen.png"
+
+
+def _get_metric(index: int) -> int:
+    try:
+        return int(ctypes.windll.user32.GetSystemMetrics(index))
+    except Exception:
+        return 0
+
+
+def _monitor_rect(mode: str) -> tuple[int, int, int, int] | None:
+    if mode == "primary":
+        return (0, 0, _get_metric(0), _get_metric(1))
+    if mode != "focus":
+        return None
+    try:
+        user32 = ctypes.windll.user32
+        hwnd = user32.GetForegroundWindow()
+        hmon = user32.MonitorFromWindow(hwnd, 2)  # MONITOR_DEFAULTTONEAREST
+        info = _MONITORINFO()
+        info.cbSize = ctypes.sizeof(_MONITORINFO)
+        if user32.GetMonitorInfoW(hmon, ctypes.byref(info)):
+            r = info.rcMonitor
+            return (r.left, r.top, r.right, r.bottom)
+    except Exception:
+        pass
+    return None
+
+
+def _screenshot() -> str:
+    from PIL import Image, ImageGrab, ImageStat
+
+    mode = config.SCREENSHOT_MONITOR
+    if mode == "all":
+        image = ImageGrab.grab(all_screens=True)
+        origin = (_get_metric(76), _get_metric(77))  # 虚拟桌面原点
+    else:
+        rect = _monitor_rect(mode)
+        if rect:
+            image = ImageGrab.grab(bbox=rect, all_screens=True)
+            origin = (rect[0], rect[1])
+        else:
+            image = ImageGrab.grab()
+            origin = (0, 0)
+
+    real_width = image.width
+    limit = config.SCREENSHOT_MAX_SIDE
+    if max(image.size) > limit:
+        ratio = limit / max(image.size)
+        image = image.resize(
+            (int(image.width * ratio), int(image.height * ratio)), Image.LANCZOS
+        )
+
+    _CAPTURE["origin"] = origin
+    _CAPTURE["scale"] = real_width / image.width
+
+    try:
+        stat = ImageStat.Stat(image.convert("L"))
+        if stat.mean[0] < 3 and stat.stddev[0] < 2:
+            return (
+                "截图是全黑的。游戏用了「全屏独占」模式，这种模式下系统抓不到画面。"
+                "请让用户先把游戏切成「无边框窗口」或「窗口化」（也可以试按 alt+enter 切换），再截图。"
+            )
+    except Exception:
+        pass
+
+    buffer = io.BytesIO()
+    image.save(buffer, format="JPEG", quality=60)
+    try:
+        image.save(_LAST_SHOT, format="PNG")
+    except Exception:
+        pass
+    encoded = base64.b64encode(buffer.getvalue()).decode()
+    return f"{IMAGE_PREFIX}data:image/jpeg;base64,{encoded}"
+
+
+def _to_screen(x: int, y: int) -> tuple[int, int]:
+    scale = _CAPTURE["scale"]
+    ox, oy = _CAPTURE["origin"]
+    return int(ox + x * scale), int(oy + y * scale)
+
+
+def _mouse_click(x: int, y: int, double: bool = False) -> str:
+    sx, sy = _to_screen(int(x), int(y))
+    _pyautogui().click(sx, sy, clicks=2 if double else 1)
+    return f"已{'双击' if double else '点击'} 截图坐标({x},{y}) → 屏幕({sx},{sy})"
+
+
+def _type_text(text: str) -> str:
+    import pyperclip
+
+    pag = _pyautogui()
+    pyperclip.copy(text)
+    pag.hotkey("ctrl", "v")
+    return f"已输入 {len(text)} 个字符"
+
+
+def _press_keys(keys: str) -> str:
+    pag = _pyautogui()
+    parts = [k.strip().lower() for k in keys.split("+") if k.strip()]
+    if not parts:
+        return "按键不能为空"
+    if len(parts) == 1:
+        pag.press(parts[0])
+    else:
+        pag.hotkey(*parts)
+    return f"已按下 {keys}"
+
+
+def _scroll(amount: int) -> str:
+    pag = _pyautogui()
+    pag.scroll(int(amount))
+    return f"已滚动 {amount}"
+
+
+def _wait(seconds: int) -> str:
+    seconds = max(1, min(30, int(seconds)))
+    time.sleep(seconds)
+    return f"已等待 {seconds} 秒"
+
+
+def _process_names() -> set[str]:
+    if os.name != "nt":
+        return set()
+    try:
+        proc = subprocess.run(
+            [
+                "powershell",
+                "-NoProfile",
+                "-Command",
+                "Get-Process | Select-Object -ExpandProperty ProcessName -Unique",
+            ],
+            capture_output=True,
+            timeout=20,
+        )
+        return {line.strip().lower() for line in _decode(proc.stdout).splitlines() if line.strip()}
+    except Exception:
+        return set()
+
+
+def _wait_process(keyword: str, timeout: int = 60) -> str:
+    if os.name != "nt":
+        return "只支持 Windows"
+    timeout = max(5, min(120, int(timeout or 60)))
+    base = _process_names()
+    if not base:
+        return "读取进程列表失败，改用 wait 加截图判断。"
+    keyword = (keyword or "").strip().lower()
+    deadline = time.time() + timeout
+
+    while time.time() < deadline:
+        time.sleep(2)
+        current = _process_names()
+        if keyword and any(keyword in name for name in current):
+            return f"已检测到名称含「{keyword}」的进程，程序已启动。"
+
+    current = _process_names()
+    new = sorted(current - base)
+    if keyword:
+        return (
+            f"{timeout} 秒内没等到含「{keyword}」的进程。"
+            f"期间新出现的进程：{', '.join(new[:15]) or '无'}"
+        )
+    return f"{timeout} 秒内新出现的进程：{', '.join(new[:15]) or '无'}"
+
+
+def _http_get(url: str, timeout: int = 25) -> str:
+    from urllib.request import Request, urlopen
+
+    request = Request(
+        url,
+        headers={
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+            ),
+            "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+        },
+    )
+    with urlopen(request, timeout=timeout) as response:
+        raw = response.read(3_000_000)
+        charset = response.headers.get_content_charset() or "utf-8"
+    return raw.decode(charset, errors="replace")
+
+
+def _strip_tags(text: str) -> str:
+    import html as html_lib
+
+    text = re.sub(r"(?s)<[^>]+>", "", text)
+    return html_lib.unescape(re.sub(r"\s+", " ", text)).strip()
+
+
+def _parse_bing(page: str) -> list[tuple[str, str, str]]:
+    items = []
+    for block in re.findall(r'<li class="b_algo".*?</li>', page, re.S):
+        link = re.search(r'<h2[^>]*>\s*<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>', block, re.S)
+        if not link:
+            continue
+        snippet = re.search(r"<p[^>]*>(.*?)</p>", block, re.S)
+        items.append(
+            (
+                _strip_tags(link.group(2)),
+                link.group(1),
+                _strip_tags(snippet.group(1)) if snippet else "",
+            )
+        )
+    return items
+
+
+def _parse_duckduckgo(page: str) -> list[tuple[str, str, str]]:
+    import html as html_lib
+
+    items = []
+    titles = re.findall(
+        r'<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', page, re.S
+    )
+    snippets = re.findall(r'class="result__snippet"[^>]*>(.*?)</a>', page, re.S)
+    for index, (url, title) in enumerate(titles):
+        snippet = _strip_tags(snippets[index]) if index < len(snippets) else ""
+        items.append((_strip_tags(title), html_lib.unescape(url), snippet))
+    return items
+
+
+def _web_search(query: str, count: int = 5) -> str:
+    from urllib.parse import quote, unquote
+
+    limit = max(1, min(10, int(count or 5)))
+    query = (query or "").strip()
+    if not query:
+        return "搜索关键词不能为空。"
+
+    endpoints = [
+        ("必应", f"https://cn.bing.com/search?q={quote(query)}&ensearch=0"),
+        ("必应国际", f"https://www.bing.com/search?q={quote(query)}"),
+        ("DuckDuckGo", f"https://html.duckduckgo.com/html/?q={quote(query)}"),
+    ]
+
+    for name, url in endpoints:
+        try:
+            page = _http_get(url)
+        except Exception as exc:
+            print(f"[搜索] {name} 失败：{exc}")
+            continue
+
+        items = _parse_bing(page) if "bing" in url else _parse_duckduckgo(page)
+        if not items:
+            print(f"[搜索] {name} 没有解析到结果")
+            continue
+
+        lines = []
+        for index, (title, link, snippet) in enumerate(items[:limit], 1):
+            if "duckduckgo.com/l/?uddg=" in link:
+                link = unquote(link.split("uddg=")[1].split("&")[0])
+            lines.append(f"{index}. {title}\n   {link}\n   {snippet[:150]}")
+        return f"「{query}」的搜索结果（来自{name}）：\n" + "\n".join(lines)
+
+    return (
+        f"没能搜到「{query}」的结果：三个搜索源都没返回内容，"
+        "可能是网络不通或被拦截。可以换个关键词，或直接给我一个网址让我抓。"
+    )
+
+
+def _view_image(path: str) -> str:
+    from PIL import Image
+
+    target = Path(path).expanduser()
+    if not target.is_absolute():
+        target = config.WORKSPACE / target
+    if not target.exists():
+        return f"图片不存在：{target}"
+    try:
+        with Image.open(target) as image:
+            image = image.convert("RGB")
+            limit = config.SCREENSHOT_MAX_SIDE
+            if max(image.size) > limit:
+                ratio = limit / max(image.size)
+                image = image.resize(
+                    (int(image.width * ratio), int(image.height * ratio)), Image.LANCZOS
+                )
+            buffer = io.BytesIO()
+            image.save(buffer, format="JPEG", quality=60)
+    except Exception as exc:
+        return f"打不开这张图：{exc}"
+    encoded = base64.b64encode(buffer.getvalue()).decode()
+    return f"{IMAGE_PREFIX}data:image/jpeg;base64,{encoded}"
+
+
+def _download_images(query: str, count: int = 3) -> str:
+    import html as html_lib
+    from urllib.parse import quote
+    from urllib.request import Request, urlopen
+
+    query = (query or "").strip()
+    if not query:
+        return "关键词不能为空。"
+    limit = max(1, min(8, int(count or 3)))
+
+    try:
+        page = _http_get(f"https://cn.bing.com/images/search?q={quote(query)}")
+    except Exception as exc:
+        return f"搜图失败：{exc}"
+
+    urls = [
+        html_lib.unescape(u)
+        for u in re.findall(r'murl&quot;:&quot;(https?://[^&]+?)&quot;', page)
+    ]
+    if not urls:
+        urls = [
+            html_lib.unescape(u)
+            for u in re.findall(r'"murl":"(https?://.+?)"', page)
+        ]
+    if not urls:
+        return f"「{query}」没搜到图片，可以换个关键词。"
+
+    folder = config.WORKSPACE / "图片" / re.sub(r'[\\/:*?"<>|]', "_", query)[:40]
+    folder.mkdir(parents=True, exist_ok=True)
+
+    saved = []
+    for index, url in enumerate(urls):
+        if len(saved) >= limit:
+            break
+        try:
+            request = Request(url, headers={"User-Agent": "Mozilla/5.0", "Referer": "https://cn.bing.com/"})
+            with urlopen(request, timeout=20) as response:
+                data = response.read(8_000_000)
+            if len(data) < 15_000:
+                continue
+            suffix = ".jpg"
+            for ext in (".png", ".webp", ".jpeg", ".gif"):
+                if url.lower().split("?")[0].endswith(ext):
+                    suffix = ext
+                    break
+            path = folder / f"{index + 1:02d}{suffix}"
+            path.write_bytes(data)
+            try:
+                from PIL import Image as _Image
+
+                with _Image.open(path) as image:
+                    fmt = (image.format or "").lower()
+                    width, height = image.size
+                if width < 200 or height < 200:
+                    path.unlink()
+                    continue
+                correct = {
+                    "jpeg": ".jpg",
+                    "png": ".png",
+                    "webp": ".webp",
+                    "gif": ".gif",
+                }.get(fmt)
+                if correct and path.suffix.lower() != correct:
+                    renamed = path.with_suffix(correct)
+                    path.rename(renamed)
+                    path = renamed
+            except Exception:
+                path.unlink()
+                continue
+            saved.append(str(path))
+        except Exception:
+            continue
+
+    if not saved:
+        return f"「{query}」找到了链接但一张都没下载成功，可能被防盗链拦了。"
+    return f"已下载 {len(saved)} 张「{query}」的图片：\n" + "\n".join(saved)
+
+
+def _fetch_url(url: str, max_chars: int = 4000) -> str:
+    import re as _re
+    from urllib.request import Request, urlopen
+
+    if not url.lower().startswith(("http://", "https://")):
+        return "网址必须以 http:// 或 https:// 开头"
+    try:
+        request = Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urlopen(request, timeout=25) as response:
+            raw = response.read(3_000_000)
+            charset = response.headers.get_content_charset() or "utf-8"
+    except Exception as exc:
+        return f"抓取失败：{exc}"
+
+    text = raw.decode(charset, errors="replace")
+    text = _re.sub(r"(?is)<(script|style|noscript).*?</\1>", " ", text)
+    text = _re.sub(r"(?s)<[^>]+>", " ", text)
+    text = _re.sub(r"&nbsp;?", " ", text)
+    text = _re.sub(r"\s+", " ", text).strip()
+    limit = max(500, min(20000, int(max_chars or 4000)))
+    if not text:
+        return "页面没有可读文字（可能是纯前端渲染）。"
+    return text[:limit]
+
+
+def _run_trae(prompt: str, workdir: str = "", timeout: int = 600) -> str:
+    import shutil
+
+    exe = shutil.which("traecli")
+    if not exe:
+        return (
+            "没找到 traecli 命令，调用不了 TRAE。需要先安装 TRAE CLI，"
+            "并在终端执行一次 traecli login 登录。"
+        )
+
+    target = str(Path(workdir).expanduser()) if workdir else str(config.WORKSPACE)
+    timeout = max(60, min(1800, int(timeout or 600)))
+    out_file = Path(tempfile.gettempdir()) / f"trae_last_{os.getpid()}.txt"
+    args = [
+        exe,
+        "exec",
+        "-a",
+        "never",
+        "-s",
+        "workspace-write",
+        "-C",
+        target,
+        "-o",
+        str(out_file),
+        prompt,
+    ]
+
+    try:
+        cmd = subprocess.list2cmdline(args) if os.name == "nt" else args
+        proc = subprocess.run(
+            cmd,
+            shell=(os.name == "nt"),
+            capture_output=True,
+            timeout=timeout,
+            cwd=target if Path(target).is_dir() else None,
+        )
+    except subprocess.TimeoutExpired:
+        return f"TRAE 跑了 {timeout} 秒还没结束，已中断。可以把任务拆小一点再试。"
+    except Exception as exc:
+        return f"调用 TRAE 失败：{exc}"
+
+    text = ""
+    if out_file.exists():
+        try:
+            text = out_file.read_text(encoding="utf-8", errors="replace").strip()
+        except Exception:
+            text = ""
+        finally:
+            try:
+                out_file.unlink()
+            except Exception:
+                pass
+    if not text:
+        text = _decode(proc.stdout).strip() or _decode(proc.stderr).strip()
+    if not text:
+        return f"TRAE 没有返回内容（退出码 {proc.returncode}）。"
+    return f"TRAE 执行完毕（退出码 {proc.returncode}）：\n{text[:3000]}"
+
+
+_SEND_FILE = None
+
+
+def set_file_sender(sender) -> None:
+    global _SEND_FILE
+    _SEND_FILE = sender
+
+
+def _send_screenshot() -> str:
+    if _SEND_FILE is None:
+        return "现在没有可用的发送通道。"
+    result = _screenshot()
+    if not result.startswith(IMAGE_PREFIX):
+        return result
+    try:
+        return _SEND_FILE(str(_LAST_SHOT))
+    except Exception as exc:
+        return f"发送截图失败：{exc}"
+
+
+def _send_file(path: str) -> str:
+    target = Path(path).expanduser()
+    if not target.is_absolute():
+        target = config.WORKSPACE / target
+    if not target.exists():
+        return f"文件不存在：{target}"
+    if _SEND_FILE is None:
+        return "现在没有可用的发送通道（定时任务里不能发文件）。"
+    try:
+        return _SEND_FILE(str(target))
+    except Exception as exc:
+        return f"发送文件失败：{exc}"
+
+
+def _uia_scope():
+    from pywinauto import Desktop
+
+    desktop = Desktop(backend="uia")
+    try:
+        import win32gui
+
+        hwnd = win32gui.GetForegroundWindow()
+        if hwnd:
+            return desktop.window(handle=hwnd), "前台窗口"
+    except Exception:
+        pass
+    return desktop, "桌面"
+
+
+def _uia_find(name: str, control_type: str = ""):
+    if os.name != "nt":
+        raise RuntimeError("UI Automation 只支持 Windows")
+    try:
+        import pywinauto  # noqa: F401
+    except ImportError as exc:
+        raise RuntimeError("缺少依赖，请运行：pip install pywinauto") from exc
+
+    scope, where = _uia_scope()
+    pattern = f"(?i).*{re.escape(name)}.*"
+
+    # 新版本支持 title_re；老版本会抛 TypeError，退回手工筛选
+    try:
+        if control_type:
+            return scope.descendants(control_type=control_type, title_re=pattern), where
+        return scope.descendants(title_re=pattern), where
+    except TypeError:
+        pass
+
+    if control_type:
+        try:
+            pool = scope.descendants(control_type=control_type)
+        except Exception:
+            pool = scope.descendants()
+    else:
+        pool = scope.descendants()
+
+    matched = []
+    scanned = 0
+    lowered = name.lower()
+    for element in pool:
+        scanned += 1
+        if scanned > 3000 or len(matched) >= 20:
+            break
+        try:
+            if lowered in (element.window_text() or "").lower():
+                matched.append(element)
+        except Exception:
+            continue
+    return matched, where
+
+
+def _find_element(name: str, control_type: str = "") -> str:
+    try:
+        elements, where = _uia_find(name, control_type)
+    except Exception as exc:
+        return f"UI Automation 不可用：{exc}"
+
+    if not elements:
+        return f"在{where}里没找到名称含「{name}」的控件，改用截图定位。"
+
+    lines = []
+    for element in elements[:10]:
+        try:
+            rect = element.rectangle()
+            cx = (rect.left + rect.right) // 2
+            cy = (rect.top + rect.bottom) // 2
+            lines.append(
+                f"[{element.element_info.control_type}] {element.window_text()[:30]} 中心=({cx},{cy})"
+            )
+        except Exception:
+            continue
+    return f"在{where}找到 {len(lines)} 个：\n" + "\n".join(lines)
+
+
+def _click_element(name: str, control_type: str = "") -> str:
+    try:
+        elements, where = _uia_find(name, control_type)
+    except Exception as exc:
+        return f"UI Automation 不可用：{exc}"
+
+    if not elements:
+        return f"在{where}里没找到名称含「{name}」的控件，改用截图 + mouse_click。"
+
+    for element in elements[:5]:
+        try:
+            rect = element.rectangle()
+            cx = (rect.left + rect.right) // 2
+            cy = (rect.top + rect.bottom) // 2
+            _pyautogui().click(cx, cy)
+            return (
+                f"已点击 [{element.element_info.control_type}] "
+                f"{element.window_text()[:30]} 于 ({cx},{cy})"
+            )
+        except Exception:
+            continue
+    return "找到了控件但点击失败，改用截图定位。"
+
+
+GUI_TOOLS = {
+    "screenshot",
+    "mouse_click",
+    "type_text",
+    "press_keys",
+    "scroll",
+    "click_element",
+    "run_macro",
+    "send_screenshot",
+}
+
+
+def run_tool(
+    name: str,
+    arguments: str,
+    approve: Optional[Approve] = None,
+    takeover: bool = False,
+) -> str:
+    try:
+        args = json.loads(arguments or "{}")
+    except json.JSONDecodeError:
+        return f"参数不是合法 JSON: {arguments}"
+
+    if name in GUI_TOOLS and not takeover:
+        return "还没开启接管模式。请先让用户发送 /接管，再操作鼠标键盘。"
+
+    try:
+        if name == "list_files":
+            return _list_files(args.get("path", "."))
+        if name == "read_file":
+            return _read_file(args["path"])
+        if name == "write_file":
+            return _write_file(args["path"], args["content"])
+        if name == "run_command":
+            return _run_command(args["command"], approve)
+        if name == "find_app":
+            return _find_app(args["keyword"])
+        if name == "open_app":
+            return _open_app(args["target"], args.get("elevated", False))
+        if name == "screenshot":
+            return _screenshot()
+        if name == "mouse_click":
+            return _mouse_click(args["x"], args["y"], args.get("double", False))
+        if name == "type_text":
+            return _type_text(args["text"])
+        if name == "press_keys":
+            return _press_keys(args["keys"])
+        if name == "scroll":
+            return _scroll(args["amount"])
+        if name == "wait":
+            return _wait(args["seconds"])
+        if name == "wait_process":
+            return _wait_process(args.get("keyword", ""), args.get("timeout", 60))
+        if name == "run_macro":
+            from macro import replay
+
+            return replay(args["name"], bool(args.get("verify", True)))
+        if name == "run_trae":
+            return _run_trae(
+                args["prompt"], args.get("workdir", ""), args.get("timeout", 600)
+            )
+        if name == "send_file":
+            return _send_file(args["path"])
+        if name == "send_screenshot":
+            return _send_screenshot()
+        if name == "fetch_url":
+            return _fetch_url(args["url"], args.get("max_chars", 4000))
+        if name == "web_search":
+            return _web_search(args["query"], args.get("count", 5))
+        if name == "download_images":
+            return _download_images(args["query"], args.get("count", 3))
+        if name == "view_image":
+            return _view_image(args["path"])
+        if name == "find_element":
+            return _find_element(args["name"], args.get("control_type", ""))
+        if name == "click_element":
+            return _click_element(args["name"], args.get("control_type", ""))
+        return f"未知工具: {name}"
+    except KeyError as exc:
+        return f"缺少参数: {exc}"
+    except Exception as exc:  # 工具出错交给模型自行调整
+        return f"工具执行失败: {exc}"

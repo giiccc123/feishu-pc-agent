@@ -1,0 +1,510 @@
+import json
+import re
+import sys
+import threading
+import traceback
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Optional
+
+import lark_oapi as lark
+from lark_oapi.api.im.v1 import (
+    CreateFileRequest,
+    CreateFileRequestBody,
+    CreateImageRequest,
+    CreateImageRequestBody,
+    CreateMessageRequest,
+    CreateMessageRequestBody,
+    P2ImMessageReceiveV1,
+    ReplyMessageRequest,
+    ReplyMessageRequestBody,
+)
+
+import config
+from agent import handle_message, reset_history
+from macro import Recorder, list_macros, replay
+from scheduler import Scheduler
+from tools import run_tool, set_file_sender
+
+client = lark.Client.builder().app_id(config.FEISHU_APP_ID).app_secret(config.FEISHU_APP_SECRET).build()
+
+_executor = ThreadPoolExecutor(max_workers=2)
+_task_lock = threading.Lock()  # 同一时间只跑一个任务，避免命令互相干扰
+_seen_ids: set[str] = set()
+
+RESET_WORDS = {"/new", "/reset", "新对话", "清空上下文"}
+TAKEOVER_ON_WORDS = {"/接管", "接管", "/operate"}
+TAKEOVER_OFF_WORDS = {"/释放", "/停止接管", "释放", "停止操作"}
+
+# 已开启鼠标键盘接管的会话（仅本次运行有效，重启程序后需重新发送 /接管）
+_takeover: set[str] = set()
+
+# 正在录制的脚本
+_recorder: Optional[Recorder] = None
+APPROVE_WORDS = {"1", "y", "yes", "ok", "好", "可以", "行", "允许", "同意", "确认", "执行"}
+DENY_WORDS = {"2", "n", "no", "不", "不行", "不要", "拒绝", "取消", "算了", "停"}
+
+# chat_id -> {"event": threading.Event, "allowed": bool}
+_pending: dict[str, dict] = {}
+_pending_lock = threading.Lock()
+
+
+def _reply(message_id: str, text: str) -> None:
+    body = (
+        ReplyMessageRequestBody.builder()
+        .content(json.dumps({"text": text}, ensure_ascii=False))
+        .msg_type("text")
+        .build()
+    )
+    request = ReplyMessageRequest.builder().message_id(message_id).request_body(body).build()
+    try:
+        response = client.im.v1.message.reply(request)
+    except Exception:
+        traceback.print_exc()
+        return
+    if not response.success():
+        print(f"[回复失败] code={response.code} msg={response.msg}")
+
+
+def _extract_text(content: str) -> str:
+    try:
+        raw = json.loads(content).get("text", "")
+    except json.JSONDecodeError:
+        return ""
+    return re.sub(r"@_user_\d+", "", raw).strip()
+
+
+def _send(chat_id: str, text: str) -> None:
+    body = (
+        CreateMessageRequestBody.builder()
+        .receive_id(chat_id)
+        .msg_type("text")
+        .content(json.dumps({"text": text}, ensure_ascii=False))
+        .build()
+    )
+    request = CreateMessageRequest.builder().receive_id_type("chat_id").request_body(body).build()
+    try:
+        response = client.im.v1.message.create(request)
+    except Exception:
+        traceback.print_exc()
+        return
+    if not response.success():
+        print(f"[推送失败] code={response.code} msg={response.msg}")
+
+
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
+
+
+def _scope_hint(response) -> str:
+    detail = f"{response.msg}（code={response.code}）"
+    if "scope" in (response.msg or "").lower() or response.code == 99991672:
+        return (
+            "发不出去：飞书机器人缺少上传权限。\n"
+            "去飞书开放平台 → 你的应用 → 权限管理，搜索并开通：\n"
+            "1) im:resource:upload（上传图片或文件）\n"
+            "2) im:resource（获取与上传图片或文件资源）\n"
+            "然后到「版本管理与发布」创建版本并发布，等状态变成已发布后重启程序。\n"
+            f"原始报错：{detail}"
+        )
+    return f"发送失败：{detail}"
+
+
+def _send_message(chat_id: str, msg_type: str, content: dict) -> str:
+    body = (
+        CreateMessageRequestBody.builder()
+        .receive_id(chat_id)
+        .msg_type(msg_type)
+        .content(json.dumps(content, ensure_ascii=False))
+        .build()
+    )
+    sent = client.im.v1.message.create(
+        CreateMessageRequest.builder()
+        .receive_id_type("chat_id")
+        .request_body(body)
+        .build()
+    )
+    if not sent.success():
+        return _scope_hint(sent)
+    return ""
+
+
+def _upload_file(chat_id: str, path: str) -> str:
+    target = Path(path)
+    try:
+        if target.suffix.lower() in IMAGE_SUFFIXES:
+            with target.open("rb") as fp:
+                body = (
+                    CreateImageRequestBody.builder()
+                    .image_type("message")
+                    .image(fp)
+                    .build()
+                )
+                upload = client.im.v1.image.create(
+                    CreateImageRequest.builder().request_body(body).build()
+                )
+            if not upload.success():
+                return _scope_hint(upload)
+            error = _send_message(
+                chat_id, "image", {"image_key": upload.data.image_key}
+            )
+            return error or f"已把图片 {target.name} 发到飞书。"
+
+        with target.open("rb") as fp:
+            body = (
+                CreateFileRequestBody.builder()
+                .file_type("stream")
+                .file_name(target.name)
+                .file(fp)
+                .build()
+            )
+            upload = client.im.v1.file.create(
+                CreateFileRequest.builder().request_body(body).build()
+            )
+        if not upload.success():
+            return _scope_hint(upload)
+        error = _send_message(chat_id, "file", {"file_key": upload.data.file_key})
+        return error or f"已把 {target.name} 发到飞书。"
+    except Exception as exc:
+        traceback.print_exc()
+        return f"发送文件出错：{exc}"
+
+
+CHAT_FILE = Path(__file__).with_name("会话.json")
+
+
+def _save_chat(chat_id: str) -> None:
+    try:
+        CHAT_FILE.write_text(json.dumps({"chat_id": chat_id}, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _known_chat() -> str:
+    try:
+        return str(json.loads(CHAT_FILE.read_text(encoding="utf-8")).get("chat_id", ""))
+    except Exception:
+        return ""
+
+
+def _deny_all(command: str, reason: str) -> bool:
+    return False
+
+
+def _run_scheduled(task: dict) -> None:
+    chat_id = _known_chat()
+    if not chat_id:
+        print("[定时] 还没有已知会话，先手动在飞书里发一条消息")
+        return
+
+    command = str(task.get("command") or "").strip()
+    macro = str(task.get("macro") or "").strip()
+
+    if macro:
+        _send(chat_id, f"⏰ 定时脚本「{macro}」开始执行")
+        result = replay(macro, True)
+        _send(chat_id, f"⏰ 定时脚本：{result}")
+        return
+
+    if command:
+        result = run_tool("run_command", json.dumps({"command": command}), approve=_deny_all)
+        _send(chat_id, f"⏰ 定时任务\n{result[:800]}")
+        return
+
+    prompt = str(task.get("prompt") or "").strip()
+    if not prompt:
+        return
+
+    takeover = bool(task.get("takeover"))
+    print(f"[定时] 交给 AI：{prompt[:40]}")
+    set_file_sender(lambda path: _upload_file(chat_id, path))
+    try:
+        answer = handle_message(chat_id, prompt, _deny_all, takeover)
+    except Exception as exc:
+        traceback.print_exc()
+        answer = f"定时任务出错：{exc}"
+    finally:
+        set_file_sender(None)
+    _send(chat_id, f"⏰ 定时任务\n{answer}")
+
+
+def _ask_approval(chat_id: str, message_id: str):
+    """返回一个 approve(命令, 原因) -> bool 的回调，危险命令执行前会停下来问用户。"""
+
+    def approve(command: str, reason: str) -> bool:
+        entry = {"event": threading.Event(), "allowed": False}
+        with _pending_lock:
+            if chat_id in _pending:
+                return False
+            _pending[chat_id] = entry
+
+        _reply(
+            message_id,
+            f"⚠️ 这条命令有风险，需要你确认\n\n"
+            f"原因：{reason}\n"
+            f"命令：{command}\n\n"
+            f"回复 1 允许执行，回复 2 取消（{config.APPROVAL_TIMEOUT} 秒内有效）",
+        )
+
+        finished = entry["event"].wait(config.APPROVAL_TIMEOUT)
+        with _pending_lock:
+            _pending.pop(chat_id, None)
+
+        if not finished:
+            _reply(message_id, "等太久了，这条命令已自动取消。")
+            return False
+        return bool(entry["allowed"])
+
+    return approve
+
+
+def _run_task(chat_id: str, message_id: str, text: str) -> None:
+    approve = _ask_approval(chat_id, message_id)
+    print(f"[执行] {text[:50]}")
+    with _task_lock:
+        set_file_sender(lambda path: _upload_file(chat_id, path))
+        try:
+            answer = handle_message(
+                chat_id, text, approve, takeover=chat_id in _takeover
+            )
+        except Exception as exc:
+            traceback.print_exc()
+            answer = f"执行出错：{exc}"
+        finally:
+            set_file_sender(None)
+    print(f"[回复] {answer[:80]}")
+    _reply(message_id, answer)
+
+
+def _handle_pending(chat_id: str, message_id: str, text: str) -> bool:
+    """如果这个会话正在等确认，就把这条消息当作答复处理。"""
+    with _pending_lock:
+        entry = _pending.get(chat_id)
+    if entry is None:
+        return False
+
+    word = text.strip().lower()
+    if word in APPROVE_WORDS:
+        entry["allowed"] = True
+        entry["event"].set()
+        _reply(message_id, "已允许，继续执行。")
+    elif word in DENY_WORDS:
+        entry["allowed"] = False
+        entry["event"].set()
+        _reply(message_id, "已取消这条命令。")
+    else:
+        _reply(message_id, "这条命令还在等你确认：回复 1 允许执行，回复 2 取消。")
+    return True
+
+
+def on_message(data: P2ImMessageReceiveV1) -> None:
+    try:
+        _handle_event(data)
+    except Exception:
+        traceback.print_exc()
+
+
+def _sender_open_id(data: P2ImMessageReceiveV1) -> str:
+    try:
+        return data.event.sender.sender_id.open_id or ""
+    except Exception:
+        return ""
+
+
+def _allowed(open_id: str) -> bool:
+    if not config.ALLOWED_USERS:
+        return True
+    allowed = {item.strip() for item in config.ALLOWED_USERS.split(",") if item.strip()}
+    return open_id in allowed
+
+
+def _handle_event(data: P2ImMessageReceiveV1) -> None:
+    global _recorder
+    event = data.event
+    message = event.message
+
+    if message.message_id in _seen_ids:
+        return
+    if len(_seen_ids) > 1000:
+        _seen_ids.clear()
+    _seen_ids.add(message.message_id)
+
+    if message.message_type != "text":
+        _reply(message.message_id, "目前只支持文字消息。")
+        return
+
+    text = _extract_text(message.content)
+    if not text:
+        return
+
+    open_id = _sender_open_id(data)
+    print(f"[收到消息] chat={event.message.chat_id} uid={open_id} 内容={text[:50]}")
+
+    if text in {"/我是谁", "/id", "/whoami"}:
+        _reply(message.message_id, f"你的 open_id：{open_id}")
+        return
+
+    if not _allowed(open_id):
+        _reply(
+            message.message_id,
+            f"你还没有使用权限。把这行 ID 发给管理员开通：\n{open_id}",
+        )
+        return
+
+    _save_chat(event.message.chat_id)
+
+    if _handle_pending(event.message.chat_id, message.message_id, text):
+        return
+
+    if text in RESET_WORDS:
+        reset_history(event.message.chat_id)
+        _reply(message.message_id, "上下文已清空。")
+        return
+
+    if text.startswith("/录制") or text.startswith("/录"):
+        name = text.split(maxsplit=1)[1].strip() if len(text.split(maxsplit=1)) > 1 else ""
+        if not name:
+            _reply(message.message_id, "用法：/录制 崩坏3签到")
+            return
+        if _recorder and _recorder.recording:
+            _reply(message.message_id, "已经在录制了，先发 /停止 结束上一条。")
+            return
+        _recorder = Recorder(name)
+        _reply(message.message_id, _recorder.start())
+        return
+
+    if text in {"/停止", "/停止录制"}:
+        if _recorder and _recorder.recording:
+            result = _recorder.stop()
+            _recorder = None
+            _reply(message.message_id, result)
+        else:
+            _reply(message.message_id, "现在没有在录制。发 /录制 脚本名 开始。")
+        return
+
+    if text in {"/脚本", "/脚本列表"}:
+        _reply(message.message_id, list_macros())
+        return
+
+    if text in TAKEOVER_ON_WORDS:
+        _takeover.add(event.message.chat_id)
+        _reply(
+            message.message_id,
+            "已开启接管：我现在可以看屏幕、动鼠标键盘了。\n"
+            "本次运行期间一直有效，重启程序后需要重新发 /接管。\n"
+            "发 /释放 随时收回；鼠标甩到屏幕左上角也会强制中止。",
+        )
+        return
+
+    if text in TAKEOVER_OFF_WORDS:
+        _takeover.discard(event.message.chat_id)
+        _reply(message.message_id, "已释放鼠标键盘，我现在只能操作文件和执行命令。")
+        return
+
+    _reply(message.message_id, "收到，我在电脑上处理…")
+    _executor.submit(_run_task, event.message.chat_id, message.message_id, text)
+
+
+def _is_admin() -> bool:
+    try:
+        import ctypes
+
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+class _Tee:
+    """同时把输出写到控制台和日志文件，方便把日志整个发出去。"""
+
+    def __init__(self, stream, fp):
+        self._stream = stream
+        self._fp = fp
+
+    def write(self, data):
+        if self._stream is not None:
+            self._stream.write(data)
+        self._fp.write(data)
+
+    def flush(self):
+        if self._stream is not None:
+            self._stream.flush()
+        self._fp.flush()
+
+    def isatty(self):
+        return False
+
+
+def _setup_log_file() -> None:
+    try:
+        fp = Path(__file__).with_name("运行日志.txt").open("a", encoding="utf-8")
+    except Exception:
+        return
+    sys.stdout = _Tee(sys.stdout, fp)
+    sys.stderr = _Tee(sys.stderr, fp)
+
+
+def _ensure_deps() -> None:
+    """启动时检查 GUI 依赖，缺了就自动装，避免手动覆盖文件后功能不可用。"""
+    import importlib
+    import subprocess
+
+    missing = []
+    for module in ("pyautogui", "pyperclip", "pywinauto", "pynput"):
+        try:
+            importlib.import_module(module)
+        except Exception:
+            missing.append(module)
+    if not missing:
+        return
+
+    print(f"[依赖] 缺少 {', '.join(missing)}，正在自动安装，请稍等…")
+    try:
+        subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pip",
+                "install",
+                "-q",
+                *missing,
+                "-i",
+                "https://pypi.tuna.tsinghua.edu.cn/simple",
+            ],
+            timeout=300,
+        )
+        print("[依赖] 安装完成")
+    except Exception as exc:
+        print(f"[依赖] 自动安装失败：{exc}")
+        print("[依赖] 请手动运行：python -m pip install -r requirements.txt")
+
+
+def main() -> None:
+    _setup_log_file()
+    _ensure_deps()
+    config.validate()
+    print(f"App ID: {config.FEISHU_APP_ID}")
+    print(f"管理员权限: {'是' if _is_admin() else '否（启动需要提权的游戏时会弹 UAC）'}")
+    print(f"接管状态: {'已开启' if _takeover else '未开启（发送 /接管 开启，本次运行有效）'}")
+    steps = config.MAX_STEPS if config.MAX_STEPS else "不限"
+    print(f"步数上限: {steps}（超时 {config.MAX_RUN_SECONDS // 60} 分钟后自动停）")
+    print(f"工作目录: {config.WORKSPACE}")
+    print(f"危险命令确认等待: {config.APPROVAL_TIMEOUT}s")
+    Scheduler(_run_scheduled).start()
+    print("正在连接飞书长连接…")
+
+    event_handler = (
+        lark.EventDispatcherHandler.builder("", "")
+        .register_p2_im_message_receive_v1(on_message)
+        .build()
+    )
+    ws_client = lark.ws.Client(
+        config.FEISHU_APP_ID,
+        config.FEISHU_APP_SECRET,
+        event_handler=event_handler,
+        log_level=lark.LogLevel.INFO,
+    )
+    ws_client.start()
+
+
+if __name__ == "__main__":
+    main()

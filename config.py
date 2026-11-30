@@ -1,0 +1,77 @@
+import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+FEISHU_APP_ID = os.getenv("FEISHU_APP_ID", "").strip()
+FEISHU_APP_SECRET = os.getenv("FEISHU_APP_SECRET", "").strip()
+
+DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY", "").strip()
+DEEPSEEK_BASE_URL = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com").strip()
+DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-chat").strip()
+# 多模态模型：需要看图时用它（DeepSeek 当前为 deepseek-flash）
+VISION_MODEL = os.getenv("VISION_MODEL", "deepseek-flash").strip()
+
+WORKSPACE = Path(
+    os.getenv("WORKSPACE_DIR") or Path.home() / "agent-workspace"
+).expanduser().resolve()
+WORKSPACE.mkdir(parents=True, exist_ok=True)
+
+
+def _split_paths(raw: str) -> list[Path]:
+    return [Path(p.strip()).expanduser().resolve() for p in raw.split(";") if p.strip()]
+
+
+# 允许读写的目录，分号分隔；不填就只有 WORKSPACE
+ALLOWED_DIRS = _split_paths(os.getenv("ALLOWED_DIRS", "")) or [WORKSPACE]
+
+# 允许免确认启动的程序路径，分号分隔（.exe 或 .lnk 的完整路径）
+ALLOWED_APPS = [p.strip() for p in os.getenv("ALLOWED_APPS", "").split(";") if p.strip()]
+
+# 允许使用的用户 open_id，逗号分隔；留空表示应用可用范围内的所有人都能用
+ALLOWED_USERS = os.environ.get("ALLOWED_USERS", "").strip()
+
+# 单张截图的最长边像素，越小越快越省 token
+SCREENSHOT_MAX_SIDE = int(os.getenv("SCREENSHOT_MAX_SIDE", "1024"))
+
+# 截图哪个屏幕：focus=当前前台窗口所在屏（推荐）、primary=主屏、all=所有屏拼接
+SCREENSHOT_MONITOR = os.getenv("SCREENSHOT_MONITOR", "focus").strip().lower()
+
+# 名字里包含这些关键字的程序，一律用计划任务静默提权启动（避免 UAC）
+ELEVATED_APPS = [
+    k.strip().lower()
+    for k in os.getenv(
+        "ELEVATED_APPS", "崩坏;米哈游;mihoyo;原神;星穹铁道;启动器"
+    ).split(";")
+    if k.strip()
+]
+
+_raw_steps = int(os.getenv("MAX_STEPS", "300"))
+# 0 表示不限步数；小于等于 200 的都是旧版本留下的默认值，一律按 300 算
+if _raw_steps == 0:
+    MAX_STEPS = 0
+else:
+    MAX_STEPS = max(300, _raw_steps)
+
+# 单次任务最长运行时间（秒），防止原地空转一直烧 token
+MAX_RUN_SECONDS = int(os.getenv("MAX_RUN_SECONDS", "3600"))
+COMMAND_TIMEOUT = int(os.getenv("COMMAND_TIMEOUT", "120"))
+APPROVAL_TIMEOUT = int(os.getenv("APPROVAL_TIMEOUT", "180"))
+MAX_OUTPUT = 4000
+MAX_HISTORY = 12
+
+
+def validate() -> None:
+    missing = [
+        name
+        for name, value in (
+            ("FEISHU_APP_ID", FEISHU_APP_ID),
+            ("FEISHU_APP_SECRET", FEISHU_APP_SECRET),
+            ("DEEPSEEK_API_KEY", DEEPSEEK_API_KEY),
+        )
+        if not value
+    ]
+    if missing:
+        raise SystemExit(f"缺少环境变量: {', '.join(missing)}（复制 .env.example 为 .env 后填写）")

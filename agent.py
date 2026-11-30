@@ -1,0 +1,196 @@
+import threading
+import hashlib
+import time
+from collections import defaultdict, deque
+from typing import Any, Callable, Optional
+
+from openai import OpenAI
+
+import config
+from tools import IMAGE_PREFIX, TOOLS, run_tool
+
+client = OpenAI(api_key=config.DEEPSEEK_API_KEY, base_url=config.DEEPSEEK_BASE_URL)
+
+SYSTEM_PROMPT = f"""你运行在用户自己的 Windows 电脑上。用户通过飞书手机端发消息，你要在他电脑上把事做完再回复。
+
+规则：
+- 工作目录是 {config.WORKSPACE}。文件读写限制在允许目录内：{"；".join(str(d) for d in config.ALLOWED_DIRS)}。
+- 需要动手时直接调用工具，不要只描述步骤。
+- 回复会出现在手机通知里，必须简短：先说结论，再列关键结果，不贴大段代码或日志。
+- 不清楚文件在哪，先 list_files 看一眼；不知道程序装在哪，先 find_app 搜。
+- 打开游戏或游戏启动器时，open_app 一定要带 elevated=true，否则会弹 UAC 挡住后续操作。
+- 没有截图确认之前，不要说"没有弹 UAC"或"已经打开成功"，只能说"已尝试启动，需要截图确认"。
+- 命令失败就换个方式，或者用一两句话说明原因，不要把原始堆栈整段复制给用户。
+- 高风险命令会先弹给用户确认。用户拒绝后不要原样重试。
+
+操作鼠标键盘的规则：
+- 普通软件的窗口（不是游戏）：先用 find_element 找控件、用 click_element 点，比截图算坐标准得多；找不到控件再退回截图。
+- 如果 UI Automation 返回「不可用」或「缺少依赖」，不要重试，直接改用截图。
+- 游戏画面是 DirectX 自绘的，UI Automation 查不到，游戏内只能用 screenshot + mouse_click。
+- 如果用户让你跑某个已录制的脚本（比如"跑一下签到脚本"），用 run_macro，不要一步步自己点。回放中途报错或画面不一致时，再接手用截图方式继续。
+- 工具做不到的事，不要直接拒绝用户。先想能不能自己写个 Python 脚本：用 write_file 写脚本，用 run_command 执行，缺库就先 pip install。这才是你的主要扩展方式。
+- 需要查网上资料：先用 web_search 搜关键词，挑出合适的网址再用 fetch_url 读正文。不要凭记忆编，也不要编链接。
+- 本地图片你看不到内容。想确认图片长什么样，用 view_image 打开看；不要用 PIL 反复读尺寸、格式来猜。
+- 做 PPT 或文档需要配图时，用 download_images 按关键词下载几张，再把路径嵌进去；不要去网上找一个不存在的"免费图库 API"。
+- 用户说"找几张图给我看看"，用 download_images 下载后 send_file 发过去；只是想看个大概的话截图也行。
+- 能自己做的就自己做，不要动不动交给 TRAE。run_trae 只在任务需要写较复杂的程序、改多个代码文件时才用；生成一个 PPT、一份文档这种，自己用 run_command 写脚本更快。
+- 用户只会描述目标，不会指定用什么工具，你要自己选最省事、最快的做法，并且不要反问"你想用什么工具"。
+- 不要编造图片链接或下载地址。抓不到就直说抓不到。
+- 文件做好后，用户说"发我""发到手机"，就用 send_file 把文件发出去，不要只说做好了。
+- 用户要截图看屏幕，直接用 send_screenshot，不要自己 run_command 存文件再发。
+- 必须先调用 screenshot 看清楚屏幕，再决定点哪里。坐标直接写你在截图里看到的像素值，程序会自动换算成真实屏幕坐标。
+- 截图只包含一个屏幕（默认是前台窗口所在的那块屏），别去设想去点另一块屏上的东西。
+- 减少截图次数：同一个界面看一次就够。界面稳定且你有把握时，可以连续做 2-3 个动作（例如点输入框 → 输入文字 → 回车）再截图确认；界面会切换或你不确定时，先截图。
+- 等程序加载用 wait 工具，不要用 run_command 跑 timeout 或查进程。
+- 禁止用 run_command 做进程查询、窗口激活、窗口显示这类事情（Get-Process / AppActivate / ShowWindow 都不要用）。找不到窗口就用 press_keys 发 alt+tab 切换，然后截图看。
+- 启动游戏或程序后，先 wait 5 秒，再截图确认；截图里没有就说明在后台，按 alt+tab 再截一次。
+- 点了「开始游戏」这类按钮后，不要立刻截图乱点。先用 wait_process 等游戏进程出现（timeout 给 60 到 90 秒），进程出现了再截图。
+- 如果新截图和上一张完全一样，说明还在加载：用 wait 或 wait_process 继续等，不要重复点同一个坐标。
+- 不要连续盲点。看不懂当前界面就先截图，或直接问用户。
+- 如果截图全黑或完全看不到桌面，多半是被 UAC 安全桌面挡住了（表现为电脑上有个“是否允许此应用对你的设备进行更改”的窗口）。这时直接告诉用户“请手动点一下「是」”，不要反复截图重试。
+- 涉及游戏自动化时，提醒一次“可能违反游戏用户协议，有封号风险”，然后按用户意愿执行。"""
+
+_history: dict[str, deque] = defaultdict(lambda: deque(maxlen=config.MAX_HISTORY))
+_history_lock = threading.Lock()
+
+
+def _build_messages(chat_id: str, text: str, takeover: bool) -> list[dict]:
+    with _history_lock:
+        past = list(_history[chat_id])
+    state = (
+        "已开启（你现在可以直接截图、点击、输入，不要再让用户发 /接管）"
+        if takeover
+        else "未开启（要截图或操作鼠标时，才请用户发送 /接管）"
+    )
+    system = SYSTEM_PROMPT + f"\n\n当前接管状态：{state}"
+    return [{"role": "system", "content": system}, *past, {"role": "user", "content": text}]
+
+
+def _save_turn(chat_id: str, user_text: str, answer: str) -> None:
+    with _history_lock:
+        _history[chat_id].append({"role": "user", "content": user_text})
+        _history[chat_id].append({"role": "assistant", "content": answer})
+
+
+def reset_history(chat_id: str) -> None:
+    with _history_lock:
+        _history.pop(chat_id, None)
+
+
+def _has_image(messages: list[dict]) -> bool:
+    for message in messages:
+        content = message.get("content")
+        if isinstance(content, list):
+            if any(isinstance(p, dict) and p.get("type") == "image_url" for p in content):
+                return True
+    return False
+
+
+def handle_message(
+    chat_id: str,
+    text: str,
+    approve: Optional[Callable[[str, str], bool]] = None,
+    takeover: bool = False,
+) -> str:
+    messages: list[Any] = _build_messages(chat_id, text, takeover)
+    deadline = time.time() + config.MAX_RUN_SECONDS
+    seen: dict[str, int] = {}
+    last_image = ""
+    same_frames = 0
+    step = 0
+    answer = ""
+
+    while True:
+        step += 1
+        if config.MAX_STEPS and step > config.MAX_STEPS:
+            answer = (
+                f"我走到第 {config.MAX_STEPS} 步还没做完，先停下了。"
+                "直接说「继续」我就接着做，或者把任务拆小一点。"
+            )
+            break
+        if time.time() > deadline:
+            minutes = max(1, config.MAX_RUN_SECONDS // 60)
+            answer = (
+                f"这次跑了 {minutes} 分钟还没结束，我先停下，避免一直空转烧钱。"
+                "说「继续」我就往下做。"
+            )
+            break
+
+        response = client.chat.completions.create(
+            model=config.VISION_MODEL if _has_image(messages) else config.DEEPSEEK_MODEL,
+            messages=messages,
+            tools=TOOLS,
+            tool_choice="auto",
+            temperature=0.2,
+        )
+        message = response.choices[0].message
+
+        if not message.tool_calls:
+            answer = (message.content or "").strip() or "（我没有生成回复）"
+            break
+
+        messages.append(
+            {
+                "role": "assistant",
+                "content": message.content or "",
+                "tool_calls": [call.model_dump() for call in message.tool_calls],
+            }
+        )
+
+        images: list[str] = []
+        stuck = False
+        for call in message.tool_calls:
+            key = f"{call.function.name}:{call.function.arguments}"
+            seen[key] = seen.get(key, 0) + 1
+            if seen[key] >= 10:
+                print(f"[中止] 同一动作重复 10 次：{key[:80]}")
+                answer = (
+                    "同一个操作我做了 10 次都没有效果，先停下。"
+                    "多半是坐标点偏了，或者点在游戏不响应的地方。"
+                    "你把鼠标移到那个按钮上，告诉我大致位置；或者发「截图」我重新找。"
+                )
+                stuck = True
+                break
+
+            print(f"[工具] {call.function.name} {call.function.arguments[:120]}")
+            result = run_tool(
+                call.function.name, call.function.arguments, approve, takeover
+            )
+            if result.startswith(IMAGE_PREFIX):
+                data = result[len(IMAGE_PREFIX) :]
+                digest = hashlib.md5(data.encode()).hexdigest()
+                if digest == last_image:
+                    same_frames += 1
+                else:
+                    last_image, same_frames = digest, 0
+                images.append(data)
+                content = "已截图，图片在下方。"
+                print("[结果] 已截图")
+                if same_frames >= 9:
+                    print("[中止] 画面连续 10 次完全相同")
+                    answer = (
+                        "画面连拍 10 次都一模一样，说明这些点击没有产生任何变化。"
+                        "我先停下：你可以把鼠标移到要点的按钮上，告诉我大致位置，"
+                        "或者我重新截一张图换个点法。"
+                    )
+                    stuck = True
+                    break
+            else:
+                content = result
+                print(f"[结果] {content[:120]}")
+            messages.append(
+                {"role": "tool", "tool_call_id": call.id, "content": content}
+            )
+
+        if stuck:
+            break
+
+        if images:
+            parts: list[dict] = [{"type": "text", "text": "这是当前屏幕截图。"}]
+            parts += [
+                {"type": "image_url", "image_url": {"url": url}} for url in images
+            ]
+            messages.append({"role": "user", "content": parts})
+
+    _save_turn(chat_id, text, answer)
+    return answer

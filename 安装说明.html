@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>电脑助手 · 安装说明</title>
+<style>
+  :root{
+    --bg:#ffffff; --surface:#f7f7f8; --surface-2:#efeff2;
+    --text:#171717; --muted:#52525b; --border:rgba(23,23,23,.12);
+    --brand:#4b3fe3; --brand-soft:#f2f2ff; --brand-text:#1a1759;
+    --ok:#0e7c4a; --ok-soft:#eaf8f1; --warn:#b45309; --warn-soft:#fff7ea;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; background:var(--bg); color:var(--text);
+    font:400 15px/1.75 "PingFang SC","Microsoft YaHei",system-ui,-apple-system,"Segoe UI",sans-serif;
+  }
+  .wrap{max-width:860px;margin:0 auto;padding:48px 24px 80px}
+  header{border-bottom:1px solid var(--border);padding-bottom:24px;margin-bottom:32px}
+  h1{font-size:28px;line-height:1.35;margin:0 0 10px;letter-spacing:-.02em}
+  .lede{color:var(--muted);margin:0}
+  .meta{display:flex;gap:18px;flex-wrap:wrap;margin-top:16px;font-size:13px;color:var(--muted)}
+  .meta b{color:var(--text);font-weight:600}
+  h2{font-size:19px;margin:44px 0 12px;letter-spacing:-.01em;display:flex;align-items:center;gap:10px}
+  h2 .n{
+    flex:none;width:28px;height:28px;border-radius:8px;background:var(--brand-soft);
+    color:var(--brand-text);font-size:14px;font-weight:600;
+    display:inline-flex;align-items:center;justify-content:center;
+  }
+  h3{font-size:15px;margin:24px 0 8px}
+  p{margin:10px 0}
+  ul,ol{margin:10px 0;padding-left:22px}
+  li{margin:6px 0}
+  code{
+    background:var(--surface-2); padding:2px 6px; border-radius:5px;
+    font:400 13px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;
+  }
+  .card{
+    background:var(--surface); border:1px solid var(--border); border-radius:12px;
+    padding:18px 20px; margin:16px 0;
+  }
+  .card.warn{background:var(--warn-soft);border-color:rgba(180,83,9,.25)}
+  .card.ok{background:var(--ok-soft);border-color:rgba(14,124,74,.22)}
+  .card h3{margin-top:0}
+  .card p:last-child{margin-bottom:0}
+  pre.paste{
+    background:var(--surface); border:1px solid var(--border); border-left:3px solid var(--brand);
+    border-radius:10px; padding:16px 18px; margin:14px 0; overflow-x:auto;
+    font:400 13px/1.8 ui-monospace,SFMono-Regular,Consolas,monospace;
+    color:var(--text); white-space:pre-wrap; word-break:break-word;
+  }
+  figure{margin:20px 0}
+  figure svg{width:100%;height:auto;display:block;border:1px solid var(--border);border-radius:12px;background:#fff}
+  figcaption{font-size:13px;color:var(--muted);margin-top:8px;text-align:center}
+  table{width:100%;border-collapse:collapse;margin:16px 0;font-size:14px}
+  th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--border);vertical-align:top}
+  th{font-weight:600;color:var(--muted);font-size:13px}
+  .pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;background:var(--surface-2);color:var(--muted)}
+  .pill.ok{background:var(--ok-soft);color:var(--ok)}
+  .pill.warn{background:var(--warn-soft);color:var(--warn)}
+  .steps{display:grid;gap:6px;margin:18px 0 0;padding:0;list-style:none;font-size:14px}
+  .steps li{display:flex;gap:10px;align-items:baseline;margin:0}
+  .steps .k{color:var(--muted);min-width:64px;font-variant-numeric:tabular-nums}
+  footer{margin-top:56px;padding-top:20px;border-top:1px solid var(--border);color:var(--muted);font-size:13px}
+  .svg-t{font:500 14px/1.4 "PingFang SC","Microsoft YaHei",system-ui,sans-serif;fill:#171717}
+  .svg-s{font:400 12px/1.4 "PingFang SC","Microsoft YaHei",system-ui,sans-serif;fill:#52525b}
+  .svg-m{font:400 12px/1.4 ui-monospace,Consolas,monospace;fill:#52525b}
+  .svg-acc{fill:#4b3fe3}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>电脑助手 · 安装说明</h1>
+  <p class="lede">在飞书里发消息，让电脑上的 AI 帮你干活：整理文件、做 PPT、查资料、操作软件。</p>
+  <div class="meta">
+    <span>预计用时 <b>20 分钟</b></span>
+    <span>系统要求 <b>Windows 10 / 11</b></span>
+    <span>需要 <b>飞书账号</b> 和 <b>DeepSeek API Key</b></span>
+  </div>
+</header>
+
+<div class="card warn">
+  <h3>先确认一件事，不满足就别往下走了</h3>
+  <p>你需要能<b>创建飞书自建应用</b>。判断方法：打开 <code>open.feishu.cn</code> 用飞书账号登录后，能看到「创建企业自建应用」按钮就说明可以。</p>
+  <p>看不到那个按钮，说明你所在的企业没给你开放平台权限，得找企业管理员开通，或者换一个自己建的飞书企业（个人也能免费创建）。</p>
+</div>
+
+<figure>
+<svg viewBox="0 0 720 226" role="img" aria-label="安装三步：本地准备、飞书建应用、配置启动">
+  <rect x="18" y="26" width="200" height="170" rx="12" fill="#f7f7f8" stroke="rgba(23,23,23,.12)"/>
+  <text class="svg-t" x="38" y="56">① 解压 + 装 TRAE</text>
+  <text class="svg-s" x="38" y="84">解压到固定文件夹</text>
+  <text class="svg-s" x="38" y="108">装 TRAE CN</text>
+  <text class="svg-s" x="38" y="132">准备 DeepSeek Key</text>
+  <text class="svg-m" x="38" y="166">约 4 分钟</text>
+
+  <path d="M228 111 H252" stroke="#52525b" stroke-width="1.5" fill="none" marker-end="url(#ar1)"/>
+  <defs>
+    <marker id="ar1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M1 1 L7 4 L1 7 Z" fill="#52525b"/>
+    </marker>
+  </defs>
+
+  <rect x="262" y="26" width="200" height="170" rx="12" fill="#f2f2ff" stroke="#4b3fe3"/>
+  <text class="svg-t" x="282" y="56" fill="#1a1759">② 飞书建应用</text>
+  <text class="svg-s" x="282" y="84">拿 App ID / Secret</text>
+  <text class="svg-s" x="282" y="108">开 4 个权限</text>
+  <text class="svg-s" x="282" y="132">订阅消息事件</text>
+  <text class="svg-s" x="282" y="156">发布版本</text>
+  <text class="svg-m" x="282" y="184">约 10 分钟</text>
+
+  <path d="M472 111 H496" stroke="#52525b" stroke-width="1.5" fill="none" marker-end="url(#ar1)"/>
+
+  <rect x="506" y="26" width="196" height="170" rx="12" fill="#f7f7f8" stroke="rgba(23,23,23,.12)"/>
+  <text class="svg-t" x="526" y="56">③ 交给 TRAE</text>
+  <text class="svg-s" x="526" y="84">粘贴一段话给她</text>
+  <text class="svg-s" x="526" y="108">她装环境并启动</text>
+  <text class="svg-s" x="526" y="132">飞书发消息测试</text>
+  <text class="svg-m" x="526" y="166">约 6 分钟</text>
+</svg>
+<figcaption>整体流程：本地准备 → 飞书建应用 → 配置启动</figcaption>
+</figure>
+
+<h2><span class="n">1</span>解压程序</h2>
+<p>把收到的压缩包解压到一个<b>固定的文件夹</b>，比如 <code>D:\feishu-pc-agent</code>。</p>
+<div class="card">
+  <p>不要放在「桌面」或「下载」里——那两个目录内容多、容易误删，而且路径太长后面容易出错。</p>
+  <p><b>先不用管 Python 装没装</b>，下一步交给 TRAE，它会帮你检查并装好。</p>
+</div>
+
+<figure>
+<svg viewBox="0 0 720 268" role="img" aria-label="解压后的文件夹内容和双击顺序">
+  <rect x="18" y="20" width="684" height="228" rx="10" fill="#ffffff" stroke="rgba(23,23,23,.16)"/>
+  <rect x="18" y="20" width="684" height="36" rx="10" fill="#f7f7f8" stroke="rgba(23,23,23,.16)"/>
+  <text class="svg-s" x="36" y="43">D:\feishu-pc-agent</text>
+
+  <rect x="36" y="70" width="330" height="30" rx="6" fill="#f2f2ff"/>
+  <text class="svg-m" x="48" y="90" fill="#1a1759">安装并配置.bat</text>
+  <text class="svg-s" x="188" y="90" fill="#1a1759">← 第 1 次装的时候双击</text>
+
+  <rect x="36" y="108" width="330" height="30" rx="6" fill="#effff5"/>
+  <text class="svg-m" x="48" y="128" fill="#0e7c4a">检查配置.bat</text>
+  <text class="svg-s" x="188" y="128" fill="#0e7c4a">← 用来确认配好了</text>
+
+  <rect x="36" y="146" width="330" height="30" rx="6" fill="#fff7ea"/>
+  <text class="svg-m" x="48" y="166" fill="#b45309">start.bat</text>
+  <text class="svg-s" x="188" y="166" fill="#b45309">← 以后每次开机双击它</text>
+
+  <text class="svg-m" x="36" y="206">更新.bat</text>
+  <text class="svg-s" x="112" y="206">版本更新时用</text>
+  <text class="svg-m" x="36" y="230">设置开机自启.bat</text>
+  <text class="svg-s" x="164" y="230">可选</text>
+  <text class="svg-m" x="212" y="230">.env.example</text>
+  <text class="svg-s" x="316" y="230">配置模板，不用管</text>
+
+  <rect x="392" y="70" width="292" height="146" rx="10" fill="#f7f7f8" stroke="rgba(23,23,23,.12)"/>
+  <text class="svg-t" x="410" y="96">顺序</text>
+  <text class="svg-s" x="410" y="122">1. 安装并配置.bat（只做一次）</text>
+  <text class="svg-s" x="410" y="146">2. 检查配置.bat（看到全绿）</text>
+  <text class="svg-s" x="410" y="170">3. start.bat（保持窗口开着）</text>
+  <text class="svg-s" x="410" y="200">之后每天只需第 3 步</text>
+</svg>
+<figcaption>三个 bat 文件的用途和先后顺序（现在这些由 TRAE 代劳，你只要知道它们在哪）</figcaption>
+</figure>
+
+<h2><span class="n">2</span>装 TRAE CN</h2>
+<p>这台电脑上所有「程序层面」的活，都交给 TRAE CN 做：检查 Python、装依赖、写配置、启动程序。</p>
+<p>没装过的话，打开 <code>trae.cn</code> 下载 Windows 版，装完登录就能用。</p>
+
+<figure>
+<svg viewBox="0 0 720 244" role="img" aria-label="在 TRAE CN 里打开程序文件夹并粘贴任务描述">
+  <rect x="18" y="18" width="684" height="208" rx="10" fill="#ffffff" stroke="rgba(23,23,23,.16)"/>
+  <rect x="18" y="18" width="684" height="32" rx="10" fill="#f7f7f8" stroke="rgba(23,23,23,.16)"/>
+  <text class="svg-s" x="36" y="39">TRAE CN · D:\feishu-pc-agent</text>
+
+  <line x1="176" y1="50" x2="176" y2="226" stroke="rgba(23,23,23,.12)"/>
+  <text class="svg-s" x="36" y="74">feishu-pc-agent</text>
+  <text class="svg-s" x="48" y="96">agent.py</text>
+  <text class="svg-s" x="48" y="118">tools.py</text>
+  <text class="svg-s" x="48" y="140">requirements.txt</text>
+  <text class="svg-s" x="48" y="162">start.bat</text>
+
+  <rect x="196" y="60" width="486" height="96" rx="8" fill="#f2f2ff" stroke="#4b3fe3"/>
+  <text class="svg-s" x="212" y="84" fill="#1a1759">对话框里粘贴这段话：</text>
+  <text class="svg-m" x="212" y="108" fill="#1a1759">「帮我检查并安装这个项目需要的 Python 环境，</text>
+  <text class="svg-m" x="212" y="128" fill="#1a1759">　 装好依赖，然后启动它」</text>
+
+  <rect x="196" y="172" width="486" height="34" rx="8" fill="#f7f7f8" stroke="rgba(23,23,23,.12)"/>
+  <text class="svg-s" x="212" y="194">它会自己开终端、跑命令、装东西，你点允许就行</text>
+</svg>
+<figcaption>TRAE CN 的工作方式：打开文件夹，说人话，它去做</figcaption>
+</figure>
+
+<h2><span class="n">3</span>在飞书建应用</h2>
+<p>打开 <code>open.feishu.cn</code> → 右上角「开发者后台」→「创建企业自建应用」，名字随便填，比如「我的电脑助手」。</p>
+<p>创建好之后，会自动跳到 <b>凭证与基础信息</b> 页面，这里有你要的两串东西：</p>
+
+<figure>
+<svg viewBox="0 0 720 286" role="img" aria-label="开发者后台的凭证与基础信息页面，App ID 和 App Secret 的位置">
+  <rect x="18" y="20" width="684" height="246" rx="10" fill="#ffffff" stroke="rgba(23,23,23,.16)"/>
+  <rect x="18" y="20" width="684" height="34" rx="10" fill="#f7f7f8" stroke="rgba(23,23,23,.16)"/>
+  <text class="svg-s" x="36" y="42">我的电脑助手 · 开发者后台</text>
+
+  <line x1="176" y1="54" x2="176" y2="266" stroke="rgba(23,23,23,.12)"/>
+  <rect x="22" y="62" width="150" height="28" rx="6" fill="#f2f2ff"/>
+  <text class="svg-s" x="36" y="81" fill="#1a1759">凭证与基础信息</text>
+  <text class="svg-s" x="36" y="112">权限管理</text>
+  <text class="svg-s" x="36" y="140">事件与回调</text>
+  <text class="svg-s" x="36" y="168">版本管理与发布</text>
+
+  <rect x="196" y="66" width="470" height="66" rx="8" fill="#f7f7f8" stroke="rgba(23,23,23,.12)"/>
+  <text class="svg-s" x="212" y="90">App ID</text>
+  <text class="svg-m" x="212" y="114">cli_a1b2c3d4e5f6g7h8</text>
+  <rect x="592" y="88" width="58" height="26" rx="6" fill="#4b3fe3"/>
+  <text class="svg-s" x="621" y="106" fill="#ffffff" text-anchor="middle">复制</text>
+
+  <rect x="196" y="146" width="470" height="66" rx="8" fill="#f7f7f8" stroke="rgba(23,23,23,.12)"/>
+  <text class="svg-s" x="212" y="170">App Secret</text>
+  <text class="svg-m" x="212" y="194">••••••••••••••••••••••••</text>
+  <rect x="592" y="168" width="58" height="26" rx="6" fill="#4b3fe3"/>
+  <text class="svg-s" x="621" y="186" fill="#ffffff" text-anchor="middle">复制</text>
+
+  <rect x="196" y="226" width="470" height="30" rx="6" fill="#fff7ea"/>
+  <text class="svg-s" x="212" y="246" fill="#b45309">这两串一会儿填进「安装并配置.bat」，别发给别人</text>
+</svg>
+<figcaption>App ID 和 App Secret 就在这个页面</figcaption>
+</figure>
+
+<h3>开启机器人能力</h3>
+<p>左侧「添加应用能力」→ 找到 <b>机器人</b> → 点「添加」。</p>
+
+<h2><span class="n">4</span>开权限、订消息</h2>
+<p>左侧 <b>权限管理</b>，搜索并勾选这 4 个：</p>
+
+<table>
+  <thead><tr><th>权限代码</th><th>作用</th></tr></thead>
+  <tbody>
+    <tr><td><code>im:message</code></td><td>接收和发送消息</td></tr>
+    <tr><td><code>im:message:send_as_bot</code></td><td>以机器人身份发消息</td></tr>
+    <tr><td><code>im:resource:upload</code></td><td>上传图片和文件（少了它发不出截图和 PPT）</td></tr>
+    <tr><td><code>im:resource</code></td><td>获取与上传图片或文件资源</td></tr>
+  </tbody>
+</table>
+
+<figure>
+<svg viewBox="0 0 720 300" role="img" aria-label="权限勾选清单和长连接事件订阅设置">
+  <rect x="18" y="20" width="330" height="256" rx="10" fill="#ffffff" stroke="rgba(23,23,23,.16)"/>
+  <text class="svg-t" x="36" y="48">权限管理</text>
+  <g>
+    <rect x="36" y="66" width="18" height="18" rx="4" fill="#4b3fe3"/><path d="M40 75 l4 4 l7 -8" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round"/>
+    <text class="svg-m" x="64" y="80">im:message</text>
+    <rect x="36" y="100" width="18" height="18" rx="4" fill="#4b3fe3"/><path d="M40 109 l4 4 l7 -8" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round"/>
+    <text class="svg-m" x="64" y="114">im:message:send_as_bot</text>
+    <rect x="36" y="134" width="18" height="18" rx="4" fill="#4b3fe3"/><path d="M40 143 l4 4 l7 -8" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round"/>
+    <text class="svg-m" x="64" y="148">im:resource:upload</text>
+    <rect x="36" y="168" width="18" height="18" rx="4" fill="#4b3fe3"/><path d="M40 177 l4 4 l7 -8" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round"/>
+    <text class="svg-m" x="64" y="182">im:resource</text>
+  </g>
+  <text class="svg-s" x="36" y="222">勾完记得点右上角「批量开通」</text>
+  <text class="svg-s" x="36" y="248">单聊消息权限会自动带上，不用单独找</text>
+
+  <rect x="366" y="20" width="336" height="256" rx="10" fill="#ffffff" stroke="rgba(23,23,23,.16)"/>
+  <text class="svg-t" x="384" y="48">事件与回调</text>
+  <rect x="384" y="66" width="300" height="52" rx="8" fill="#f2f2ff" stroke="#4b3fe3"/>
+  <text class="svg-s" x="400" y="88" fill="#1a1759">订阅方式</text>
+  <text class="svg-t" x="400" y="108" fill="#1a1759">使用长连接接收事件</text>
+
+  <rect x="384" y="132" width="300" height="52" rx="8" fill="#f7f7f8" stroke="rgba(23,23,23,.12)"/>
+  <text class="svg-s" x="400" y="154">添加事件</text>
+  <text class="svg-m" x="400" y="174">接收消息 v1.0  im.message.receive_v1</text>
+
+  <text class="svg-s" x="384" y="216">选「长连接」就不用配服务器地址</text>
+  <text class="svg-s" x="384" y="242">这是这套程序能跑在你家电脑上的关键</text>
+</svg>
+<figcaption>左边勾 4 个权限，右边选长连接并订阅消息事件</figcaption>
+</figure>
+
+<div class="card ok">
+  <p><b>为什么要用长连接？</b>普通做法要有个公网服务器接收飞书消息，家用电脑没有公网 IP。长连接是程序主动连出去，所以不需要服务器、不需要端口映射。</p>
+</div>
+
+<h2><span class="n">5</span>发布版本</h2>
+<p>左侧 <b>版本管理与发布</b> →「创建版本」→ 版本号填 <code>1.0.0</code> → 可用范围选<b>仅自己</b> → 提交。</p>
+<p>企业自建应用通常你本人就能审批通过。状态变成 <span class="pill ok">已发布</span> 才算生效。</p>
+<div class="card warn">
+  <p>很多人卡在这一步：权限开了但没发布，机器人看起来一切正常，就是收不到消息。</p>
+</div>
+
+<h2><span class="n">6</span>让 TRAE 配置并启动</h2>
+<p>回到 TRAE CN，确认打开的是程序文件夹（<code>D:\feishu-pc-agent</code>），在对话框里粘贴下面这段话，一次发过去：</p>
+
+<pre class="paste">这个文件夹是一个 Python 项目，请帮我把它在本机跑起来：
+
+1. 检查本机有没有 Python 3.10 以上。没有就帮我安装，装完确认
+   python 命令在终端里可用（需要的话你把安装命令给我，我来点允许）。
+2. 用 pip 安装 requirements.txt 里的全部依赖，网络慢就换国内镜像源。
+3. 运行 setup_env.py 让我填配置。我会依次输入飞书 App ID、App Secret、
+   DeepSeek API Key 和工作目录，你只要把提示显示给我看。
+   填完帮我确认 .env 文件里这四项都有值。
+4. 运行 检查配置.bat，把结果贴给我。
+5. 运行 start.bat 启动，等它显示「已连接飞书长连接」再把输出贴给我。
+
+中间如果需要管理员权限或者弹窗确认，告诉我该点哪里，不要跳过。</pre>
+
+<p>它会自己开终端、装东西、跑脚本。你只需要：</p>
+<ul>
+  <li>按提示输入那 4 个值（App ID、App Secret、DeepSeek Key、工作目录）</li>
+  <li>弹出「是否允许」时点允许</li>
+  <li>最后看它贴出来的输出</li>
+</ul>
+
+<div class="card ok">
+  <p><b>成功的标志：</b>窗口里出现 <code>已连接飞书长连接…</code>，并且「步数上限: 300」那一行也在。</p>
+</div>
+
+<div class="card">
+  <p><b>这个黑窗口要一直开着</b>，关掉程序就停了。最小化就行，别关。</p>
+  <p>想开机自动启动，让 TRAE 帮你运行 <code>设置开机自启.bat</code>（需要管理员权限）。</p>
+</div>
+
+<h3>不装 TRAE 的话（手动三条）</h3>
+<p>装 Python 3.10+（安装第一屏勾 <code>Add python.exe to PATH</code>）→ 双击 <code>安装并配置.bat</code> 按提示填 4 项 → 双击 <code>start.bat</code>。</p>
+
+<h2><span class="n">7</span>在飞书里试用</h2>
+<ol>
+  <li>打开飞书，顶部搜索框搜你给应用起的名字（比如「我的电脑助手」）</li>
+  <li>点进去，直接发一句话：<code>你好</code></li>
+  <li>它回复了，就说明整条链路通了</li>
+</ol>
+<p>第一次用控制电脑的功能前，先发一句 <code>/接管</code> 开启权限：</p>
+<ul>
+  <li><code>/接管</code> 允许它看屏幕、动鼠标键盘</li>
+  <li><code>/释放</code> 随时收回</li>
+  <li><code>/我是谁</code> 查自己的 ID（多个人用的时候要给管理员）</li>
+</ul>
+
+<h2><span class="n">?</span>常见问题</h2>
+
+<h3>双击 bat 一闪就没了</h3>
+<p>说明报错了但窗口瞬间关闭。右键 bat →「以管理员身份运行」，或者先在文件夹空白处按住 Shift 右键 →「在此处打开 PowerShell」，输入 <code>.\start.bat</code> 就能看到完整报错。</p>
+
+<h3>TRAE 说找不到 python，或者 pip 装不上</h3>
+<p>直接回它：「帮我用 winget 装 Python 3.12 并加到 PATH」。pip 卡住一般是网络，让它换镜像再装：<code>pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple</code>。</p>
+
+<h3>我没有 TRAE CN，或者不想装</h3>
+<p>手动也能做，见第 6 步最后的「不装 TRAE 的话」那三行。</p>
+
+<h3>飞书里搜不到机器人</h3>
+<p>多半是版本没发布，或者可用范围里没有你。回开发者后台确认状态是「已发布」。</p>
+
+<h3>发消息没反应，但程序窗口在跑</h3>
+<p>检查「事件与回调」里是不是选了<b>长连接</b>，以及有没有订阅 <code>im.message.receive_v1</code>。</p>
+
+<h3>发截图/文件时报 Access denied</h3>
+<p>少了 <code>im:resource:upload</code> 权限。开完之后<b>必须重新发布版本</b>，再重启程序。</p>
+
+<h3>它说「还没开启接管模式」</h3>
+<p>先发 <code>/接管</code>。这是有意设计的安全开关，重启程序后需要重新发。</p>
+
+<h3>电脑会被人远程乱操作吗</h3>
+<p>不会。程序只响应飞书里发来的消息，而且默认只允许应用可用范围内的人。如果你要给别人用，在 <code>.env</code> 里设置 <code>ALLOWED_USERS</code> 白名单，只放行指定 ID。</p>
+
+<footer>
+  <p>这套程序在本机运行，所有文件、截图、命令都在你自己的电脑上，不经过第三方服务器。只有对话内容会发给大模型接口。</p>
+  <p>遇到文档里没有的问题，把黑窗口里的报错整段复制出来，通常一眼就能定位。</p>
+</footer>
+
+</div>
+</body>
+</html>
