@@ -86,6 +86,62 @@ def _has_image(messages: list[dict]) -> bool:
     return False
 
 
+def _shrink_messages(messages: list[dict]) -> None:
+    """把早期的截图和过长的工具输出压缩掉，避免上下文爆掉。
+
+    - 只保留最近 2 张截图，更早的换成一句占位
+    - 最近 8 条工具输出保留全文，更早的截到 300 字
+    """
+    image_positions = [
+        index
+        for index, message in enumerate(messages)
+        if isinstance(message.get("content"), list)
+    ]
+    for index in image_positions[:-2]:
+        messages[index] = {"role": "user", "content": "（较早的屏幕截图已省略，需要时重新截图）"}
+
+    tool_positions = [
+        index for index, message in enumerate(messages) if message.get("role") == "tool"
+    ]
+    for index in tool_positions[:-8]:
+        content = messages[index].get("content") or ""
+        if len(content) > 300:
+            messages[index]["content"] = content[:300] + "…（早先的输出已省略）"
+
+    # 自己调用工具时传的大段参数（比如整段脚本内容）也要压缩，否则同样会撑爆
+    call_positions = [
+        index
+        for index, message in enumerate(messages)
+        if message.get("role") == "assistant" and message.get("tool_calls")
+    ]
+    for index in call_positions[:-8]:
+        for call in messages[index]["tool_calls"]:
+            function = call.get("function") or {}
+            if len(str(function.get("arguments") or "")) > 500:
+                function["arguments"] = "{}"
+
+
+def _estimate_chars(messages: list[dict]) -> int:
+    total = 0
+    for message in messages:
+        content = message.get("content")
+        if isinstance(content, str):
+            total += len(content)
+        elif isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "text":
+                    total += len(part.get("text", ""))
+                else:
+                    total += 1500  # 一张图按 1500 字符估算
+        total += len(str(message.get("tool_calls") or ""))
+    return total
+
+
+def _is_context_error(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return "context length" in text or "context_length" in text or "too many tokens" in text
+
+
 def handle_message(
     chat_id: str,
     text: str,
@@ -116,13 +172,24 @@ def handle_message(
             )
             break
 
-        response = client.chat.completions.create(
-            model=config.VISION_MODEL if _has_image(messages) else config.DEEPSEEK_MODEL,
-            messages=messages,
-            tools=TOOLS,
-            tool_choice="auto",
-            temperature=0.2,
-        )
+        _shrink_messages(messages)
+        try:
+            response = client.chat.completions.create(
+                model=config.VISION_MODEL if _has_image(messages) else config.DEEPSEEK_MODEL,
+                messages=messages,
+                tools=TOOLS,
+                tool_choice="auto",
+                temperature=0.2,
+            )
+        except Exception as exc:
+            if _is_context_error(exc):
+                print(f"[中止] 上下文超限（约 {_estimate_chars(messages)} 字符）")
+                answer = (
+                    "这次任务的对话历史太长，超出了模型能处理的上限，我停下了。\n"
+                    "有几个办法：把任务拆成几步分别发；或者先发「/重置」清空上下文再重试。"
+                )
+                break
+            raise
         message = response.choices[0].message
 
         if not message.tool_calls:
