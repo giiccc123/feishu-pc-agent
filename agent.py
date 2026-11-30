@@ -89,7 +89,7 @@ def _has_image(messages: list[dict]) -> bool:
 def _shrink_messages(messages: list[dict]) -> None:
     """把早期的截图和过长的工具输出压缩掉，避免上下文爆掉。
 
-    - 只保留最近 2 张截图，更早的换成一句占位
+    - 只保留最近 6 张截图，更早的换成一句占位
     - 最近 8 条工具输出保留全文，更早的截到 300 字
     """
     image_positions = [
@@ -97,7 +97,7 @@ def _shrink_messages(messages: list[dict]) -> None:
         for index, message in enumerate(messages)
         if isinstance(message.get("content"), list)
     ]
-    for index in image_positions[:-2]:
+    for index in image_positions[:-6]:
         messages[index] = {"role": "user", "content": "（较早的屏幕截图已省略，需要时重新截图）"}
 
     tool_positions = [
