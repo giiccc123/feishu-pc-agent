@@ -526,7 +526,11 @@ def _is_admin() -> bool:
 
 
 class _Tee:
-    """同时把输出写到控制台和日志文件，方便把日志整个发出去。"""
+    """同时把输出写到控制台和日志文件，方便把日志整个发出去。
+
+    注意：必须实现 fileno() 等文件接口，否则 MCP 插件启动时
+    anyio 拿 sys.stderr 去开子进程会报 '_Tee' object has no attribute 'fileno'。
+    """
 
     def __init__(self, stream, fp):
         self._stream = stream
@@ -544,6 +548,36 @@ class _Tee:
 
     def isatty(self):
         return False
+
+    def writable(self):
+        return True
+
+    def readable(self):
+        return False
+
+    def seekable(self):
+        return False
+
+    def fileno(self):
+        if self._stream is not None and hasattr(self._stream, "fileno"):
+            return self._stream.fileno()
+        raise OSError("日志流没有可用的文件描述符")
+
+    @property
+    def encoding(self):
+        return getattr(self._stream, "encoding", None) or "utf-8"
+
+    @property
+    def errors(self):
+        return getattr(self._stream, "errors", None) or "replace"
+
+    @property
+    def buffer(self):
+        return getattr(self._stream, "buffer", None)
+
+    def __getattr__(self, name):
+        # 其余属性原样转给真正的流（closed、name、mode 之类）
+        return getattr(self._stream, name)
 
 
 def _setup_log_file() -> None:
