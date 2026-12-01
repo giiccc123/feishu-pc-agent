@@ -1203,7 +1203,9 @@ def _web_search(query: str, count: int = 5, source: str = "auto", days: int = 0)
 
     blocks = []
     seen = set()
-    for name in chosen:
+    produced: dict[str, bool] = {}
+
+    def collect(name: str, note: str = "") -> bool:
         label, func = engines[name]
         try:
             items = func()
@@ -1222,15 +1224,33 @@ def _web_search(query: str, count: int = 5, source: str = "auto", days: int = 0)
             if len(lines) >= limit:
                 break
         if lines:
-            blocks.append(f"【{label}】\n" + "\n".join(lines))
+            header = f"【{label}】" + (f" {note}" if note else "")
+            blocks.append(header + "\n" + "\n".join(lines))
+            produced[name] = True
         elif len(chosen) == 1:
             blocks.append(f"【{label}】没有结果")
+        return bool(lines)
+
+    for name in chosen:
+        collect(name)
+
+    # SearXNG 没出结果时自动降级到必应，别让用户白等一次
+    if (
+        has_searxng
+        and chosen
+        and chosen[0] == "searxng"
+        and not produced.get("searxng")
+        and "web" not in chosen
+    ):
+        print("[搜索] SearXNG 无结果，自动改用必应")
+        blocks = [b for b in blocks if "没有结果" not in b]
+        collect("web", "（SearXNG 没返回结果，已自动改用必应）")
 
     if not blocks or all("没有结果" in b for b in blocks):
         tip = ""
         if has_searxng and chosen[0] == "searxng":
             tip = (
-                "\n（SearXNG 没返回内容：确认容器在跑，"
+                "\n（SearXNG 和必应都没返回内容：确认容器在跑，"
                 "且 settings.yml 的 search.formats 里有 json）"
             )
         return (
