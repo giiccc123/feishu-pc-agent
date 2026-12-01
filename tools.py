@@ -1107,26 +1107,57 @@ def _web_search(query: str, count: int = 5, source: str = "auto", days: int = 0)
         return items
 
     def search_github() -> list[tuple[str, str, str]]:
-        url = (
-            "https://api.github.com/search/repositories"
-            f"?q={quote(query)}&sort=stars&order=desc&per_page={limit}"
-        )
-        try:
-            payload = json.loads(_http_get(url, referer="https://github.com/"))
-        except Exception as exc:
-            print(f"[搜索] GitHub 失败：{exc}")
-            return []
-        items = []
-        for repo in payload.get("items") or []:
-            name = repo.get("full_name", "")
-            if not name:
-                continue
-            detail = (
-                f"★{repo.get('stargazers_count', 0)} | "
-                f"{(repo.get('description') or '无简介')[:100]}"
+        # GitHub 仓库搜索是全词 AND，词太多会直接 0 条，所以逐步放宽
+        def variants() -> list[str]:
+            base = re.sub(r"\b(19|20)\d{2}\b", " ", query)
+            words = [w for w in base.split() if w]
+            if not words:
+                return [query]
+            generic = {
+                "open", "source", "app", "apps", "tool", "tools", "software",
+                "best", "good", "free", "the", "a", "for", "and", "star", "stars",
+            }
+            core = [w for w in words if w.lower() not in generic]
+            ordered = [" ".join(words)]
+            for cut in (1, 2, 3):
+                if len(words) > cut + 1:
+                    ordered.append(" ".join(words[:-cut]))
+            if core and core != words:
+                ordered.append(" ".join(core))
+                for cut in (1, 2):
+                    if len(core) > cut + 1:
+                        ordered.append(" ".join(core[:-cut]))
+            seen = set()
+            return [x for x in ordered if x and not (x in seen or seen.add(x))]
+
+        for attempt in variants():
+            url = (
+                "https://api.github.com/search/repositories"
+                f"?q={quote(attempt)}&sort=stars&order=desc&per_page={limit}"
             )
-            items.append((name, repo.get("html_url", ""), detail))
-        return items
+            try:
+                payload = json.loads(_http_get(url, referer="https://github.com/"))
+            except Exception as exc:
+                print(f"[搜索] GitHub 失败（{attempt}）：{exc}")
+                continue
+            repos = payload.get("items") or []
+            if not repos:
+                print(f"[搜索] GitHub 无结果，放宽为：「{attempt}」之外的下一个写法")
+                continue
+            items = []
+            for repo in repos:
+                name = repo.get("full_name", "")
+                if not name:
+                    continue
+                detail = (
+                    f"★{repo.get('stargazers_count', 0)} | "
+                    f"{(repo.get('description') or '无简介')[:100]}"
+                )
+                items.append((name, repo.get("html_url", ""), detail))
+            if attempt != query:
+                print(f"[搜索] GitHub 放宽关键词命中：「{attempt}」")
+            return items
+        return []
 
     def search_wiki() -> list[tuple[str, str, str]]:
         url = (
