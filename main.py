@@ -2,6 +2,7 @@ import json
 import re
 import sys
 import threading
+import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -15,6 +16,7 @@ from lark_oapi.api.im.v1 import (
     CreateImageRequestBody,
     CreateMessageRequest,
     CreateMessageRequestBody,
+    GetMessageResourceRequest,
     P2ImMessageReceiveV1,
     ReplyMessageRequest,
     ReplyMessageRequestBody,
@@ -317,6 +319,45 @@ def _allowed(open_id: str) -> bool:
     return open_id in allowed
 
 
+INBOX = config.WORKSPACE / "收到的文件"
+_last_file: dict[str, tuple[str, float]] = {}
+
+
+def _download_resource(
+    message_id: str, file_key: str, kind: str, name: str
+) -> tuple[str, str]:
+    """把用户发来的文件/图片下载到工作目录，返回 (路径, 错误)。"""
+    if not file_key:
+        return "", "消息里没有文件标识"
+    request = (
+        GetMessageResourceRequest.builder()
+        .message_id(message_id)
+        .file_key(file_key)
+        .type(kind)
+        .build()
+    )
+    try:
+        response = client.im.v1.message_resource.get(request)
+    except Exception as exc:
+        return "", str(exc)
+    if not response.success():
+        return "", f"code={response.code} {response.msg}"
+
+    INBOX.mkdir(parents=True, exist_ok=True)
+    safe = re.sub(r'[\\/:*?"<>|]', "_", (name or "文件").strip())[:80] or "文件"
+    path = INBOX / safe
+    index = 1
+    while path.exists():
+        path = INBOX / f"{Path(safe).stem}_{index}{Path(safe).suffix}"
+        index += 1
+    try:
+        with path.open("wb") as handle:
+            handle.write(response.file.read())
+    except Exception as exc:
+        return "", f"写入失败：{exc}"
+    return str(path), ""
+
+
 def _handle_event(data: P2ImMessageReceiveV1) -> None:
     global _recorder
     event = data.event
@@ -328,11 +369,44 @@ def _handle_event(data: P2ImMessageReceiveV1) -> None:
         _seen_ids.clear()
     _seen_ids.add(message.message_id)
 
-    if message.message_type != "text":
-        _reply(message.message_id, "目前只支持文字消息。")
+    message_type = message.message_type
+    if message_type == "text":
+        text = _extract_text(message.content)
+        recent = _last_file.get(event.message.chat_id)
+        if recent and time.time() - recent[1] < 1800:
+            text += f"\n（用户刚才发来的文件在：{recent[0]}）"
+    elif message_type == "file":
+        info = json.loads(message.content or "{}")
+        path, error = _download_resource(
+            message.message_id,
+            info.get("file_key", ""),
+            "file",
+            info.get("file_name", "文件"),
+        )
+        if not path:
+            _reply(message.message_id, f"这个文件我没能下载下来：{error}")
+            return
+        _last_file[event.message.chat_id] = (path, time.time())
+        text = (
+            f"[用户发来一个文件] 已保存到：{path}\n"
+            "先判断他想拿这个文件做什么；没说清就先简短问一句，不要自己乱改。"
+        )
+    elif message_type == "image":
+        info = json.loads(message.content or "{}")
+        path, error = _download_resource(
+            message.message_id, info.get("image_key", ""), "image", "用户图片.png"
+        )
+        if not path:
+            _reply(message.message_id, f"这张图片我没能下载下来：{error}")
+            return
+        text = (
+            f"[用户发来一张图片] 已保存到：{path}\n"
+            "可以用 view_image 看内容，再回答用户。"
+        )
+    else:
+        _reply(message.message_id, "目前支持文字、图片和文件。")
         return
 
-    text = _extract_text(message.content)
     if not text:
         return
 
