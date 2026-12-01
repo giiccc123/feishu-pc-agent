@@ -9,6 +9,10 @@
 运行日志.txt
 脚本/
 图片/
+收到的文件/
+待升级/
+备份/
+.restart
 
 # Python
 __pycache__/

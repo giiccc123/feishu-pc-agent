@@ -1,4 +1,5 @@
 import json
+import os
 import re
 import sys
 import threading
@@ -23,6 +24,7 @@ from lark_oapi.api.im.v1 import (
 )
 
 import config
+import upgrade
 from agent import handle_message, reset_history
 from macro import Recorder, list_macros, replay
 from scheduler import Scheduler
@@ -478,6 +480,32 @@ def _handle_event(data: P2ImMessageReceiveV1) -> None:
 
     if text in {"/脚本", "/脚本列表"}:
         _reply(message.message_id, list_macros())
+        return
+
+    if text in {"/应用升级", "/升级"}:
+        result = upgrade.apply()
+        _reply(message.message_id, result)
+        if upgrade.RESTART_FLAG.exists():
+            print("[升级] 准备重启…")
+            time.sleep(1.0)
+            os._exit(0)
+        return
+
+    if text in {"/回滚", "/回滚升级"}:
+        result = upgrade.rollback()
+        _reply(message.message_id, result)
+        if upgrade.RESTART_FLAG.exists():
+            print("[回滚] 准备重启…")
+            time.sleep(1.0)
+            os._exit(0)
+        return
+
+    if text in {"/放弃升级"}:
+        _reply(message.message_id, upgrade.drop())
+        return
+
+    if text in {"/升级记录"}:
+        _reply(message.message_id, upgrade.history())
         return
 
     if text in TAKEOVER_ON_WORDS:
