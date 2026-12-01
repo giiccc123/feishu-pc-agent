@@ -63,6 +63,9 @@ MAX_RUN_SECONDS = int(os.getenv("MAX_RUN_SECONDS", "3600"))
 COMMAND_TIMEOUT = int(os.getenv("COMMAND_TIMEOUT", "120"))
 APPROVAL_TIMEOUT = int(os.getenv("APPROVAL_TIMEOUT", "180"))
 MAX_OUTPUT = 4000
+
+# 自建 SearXNG 地址，填了就用它当主力搜索源，聚合十几个引擎
+SEARXNG_URL = os.getenv("SEARXNG_URL", "").strip().rstrip("/")
 MAX_HISTORY = 12
 
 

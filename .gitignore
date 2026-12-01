@@ -11,6 +11,7 @@
 图片/
 收到的文件/
 插件数据/
+searxng/settings.yml
 插件/__pycache__/
 
 # Python

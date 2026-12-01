@@ -70,6 +70,7 @@ ALLOWED_APPS={existing.get("ALLOWED_APPS", "")}
 ALLOWED_USERS={existing.get("ALLOWED_USERS", "")}
 SCREENSHOT_MAX_SIDE={existing.get("SCREENSHOT_MAX_SIDE", "1024")}
 SCREENSHOT_MONITOR={existing.get("SCREENSHOT_MONITOR", "focus")}
+SEARXNG_URL={existing.get("SEARXNG_URL", "")}
 MAX_STEPS={existing.get("MAX_STEPS", "300")}
 MAX_RUN_SECONDS={existing.get("MAX_RUN_SECONDS", "3600")}
 COMMAND_TIMEOUT={existing.get("COMMAND_TIMEOUT", "120")}

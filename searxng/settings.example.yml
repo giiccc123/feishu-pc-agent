@@ -1,0 +1,45 @@
+use_default_settings: true
+
+general:
+  instance_name: "本地搜索"
+  enable_metrics: false
+
+server:
+  # 只在本机用，不对外暴露；想让局域网其他设备用，把 bind_address 改成 "0.0.0.0"
+  bind_address: "0.0.0.0"
+  port: 8080
+  # 务必改成一串随机字符，否则任何人知道地址都能用你的实例
+  secret_key: "change-me-to-a-random-string"
+  limiter: false
+  image_proxy: false
+  method: "GET"
+
+search:
+  safe_search: 0
+  autocomplete: ""
+  default_lang: "zh-CN"
+  # 关键：不开放 json 格式，程序就调不动
+  formats:
+    - html
+    - json
+
+ui:
+  default_theme: simple
+  center_alignment: true
+
+# 只留能用的引擎，减少超时等待。国内直连 google 不通的话可以删掉它
+engines:
+  - name: google
+    disabled: false
+  - name: bing
+    disabled: false
+  - name: duckduckgo
+    disabled: false
+  - name: baidu
+    disabled: false
+  - name: wikipedia
+    disabled: false
+  - name: github
+    disabled: false
+  - name: stackoverflow
+    disabled: false

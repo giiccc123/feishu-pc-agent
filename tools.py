@@ -342,7 +342,15 @@ TOOLS = [
                     },
                     "source": {
                         "type": "string",
-                        "enum": ["auto", "web", "bilibili", "github", "wiki", "stack"],
+                        "enum": [
+                            "auto",
+                            "searxng",
+                            "web",
+                            "bilibili",
+                            "github",
+                            "wiki",
+                            "stack",
+                        ],
                         "description": "搜索来源，默认 auto 自动判断",
                     },
                     "days": {
@@ -1027,6 +1035,38 @@ def _web_search(query: str, count: int = 5, source: str = "auto", days: int = 0)
             print("[搜索] 必应没解析到结果")
         return []
 
+    def search_searxng() -> list[tuple[str, str, str]]:
+        base = getattr(config, "SEARXNG_URL", "") or ""
+        if not base:
+            return []
+        params = f"q={quote(query)}&format=json&language=zh-CN&safesearch=0"
+        if days:
+            window = "day" if days <= 1 else "week" if days <= 7 else "month" if days <= 31 else "year"
+            params += f"&time_range={window}"
+        try:
+            raw = _http_get(f"{base}/search?{params}", timeout=40)
+            payload = json.loads(raw)
+        except json.JSONDecodeError:
+            print("[搜索] SearXNG 返回的不是 JSON，检查 settings.yml 里 formats 是否包含 json")
+            return []
+        except Exception as exc:
+            print(f"[搜索] SearXNG 失败：{exc}")
+            return []
+
+        items = []
+        for hit in payload.get("results") or []:
+            url = hit.get("url") or ""
+            title = (hit.get("title") or "").strip()
+            if not url or not title:
+                continue
+            engines = hit.get("engines") or [hit.get("engine") or ""]
+            engine_text = "/".join(e for e in engines if e)
+            snippet = (hit.get("content") or "").strip()
+            if engine_text:
+                snippet = f"[{engine_text}] {snippet}"
+            items.append((title, url, snippet))
+        return items
+
     def search_bilibili() -> list[tuple[str, str, str]]:
         global _BILI_WARMED
         if not _BILI_WARMED:
@@ -1136,6 +1176,7 @@ def _web_search(query: str, count: int = 5, source: str = "auto", days: int = 0)
         return items
 
     engines = {
+        "searxng": ("SearXNG", search_searxng),
         "web": ("网页", search_bing),
         "bilibili": ("B站视频", search_bilibili),
         "github": ("GitHub 仓库", search_github),
@@ -1143,13 +1184,16 @@ def _web_search(query: str, count: int = 5, source: str = "auto", days: int = 0)
         "stack": ("StackOverflow", search_stack),
     }
 
+    has_searxng = bool(getattr(config, "SEARXNG_URL", ""))
+
     chosen = []
-    if source and source != "auto":
+    if source and source not in ("auto", ""):
         if source not in engines:
-            return "source 只能是 auto / web / bilibili / github / wiki / stack。"
+            return "source 只能是 auto / searxng / web / bilibili / github / wiki / stack。"
         chosen = [source]
     else:
-        chosen = ["web"]
+        # 配了 SearXNG 就用它当主力（它自己会聚合多个引擎），否则退回必应
+        chosen = ["searxng"] if has_searxng else ["web"]
         if re.search(r"b\s*站|bilibili|视频|教程|up主|vlog|直播", query, re.I):
             chosen.append("bilibili")
         if re.search(r"github|仓库|开源|repo|源码|项目地址", query, re.I):
@@ -1183,9 +1227,15 @@ def _web_search(query: str, count: int = 5, source: str = "auto", days: int = 0)
             blocks.append(f"【{label}】没有结果")
 
     if not blocks or all("没有结果" in b for b in blocks):
+        tip = ""
+        if has_searxng and chosen[0] == "searxng":
+            tip = (
+                "\n（SearXNG 没返回内容：确认容器在跑，"
+                "且 settings.yml 的 search.formats 里有 json）"
+            )
         return (
             f"没能搜到「{query}」的结果：{len(chosen)} 个来源都没返回内容，"
-            "可能是网络不通或被拦截。换个关键词，或直接给我一个网址让我抓。"
+            "可能是网络不通或被拦截。换个关键词，或直接给我一个网址让我抓。" + tip
         )
 
     header = f"「{query}」的搜索结果"
