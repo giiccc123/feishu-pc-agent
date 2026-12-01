@@ -26,7 +26,8 @@ if not exist "searxng\settings.yml" (
     if not exist "searxng" mkdir "searxng"
     copy "searxng\settings.example.yml" "searxng\settings.yml" >nul
     echo 已生成 searxng\settings.yml
-    echo 建议打开它，把 secret_key 改成一串随机字符。
+    powershell -NoProfile -Command "$p='searxng\settings.yml'; $s=Get-Content $p -Raw -Encoding UTF8; $g=[guid]::NewGuid().ToString('N'); $s=$s.Replace('change-me-to-a-random-string',$g); [IO.File]::WriteAllText((Resolve-Path $p), $s, (New-Object Text.UTF8Encoding $false))"
+    echo 已自动生成随机密钥。
     echo.
 )
 

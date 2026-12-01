@@ -27,19 +27,6 @@ ui:
   default_theme: simple
   center_alignment: true
 
-# 只留能用的引擎，减少超时等待。国内直连 google 不通的话可以删掉它
-engines:
-  - name: google
-    disabled: false
-  - name: bing
-    disabled: false
-  - name: duckduckgo
-    disabled: false
-  - name: baidu
-    disabled: false
-  - name: wikipedia
-    disabled: false
-  - name: github
-    disabled: false
-  - name: stackoverflow
-    disabled: false
+# 说明：这里不写自定义 engines 列表。
+# 一旦写了，会把默认引擎表整体替换掉，只给名字不给定义就会启动失败。
+# 想关掉某些慢引擎，启动后在网页右上角「设置 → 引擎」里取消勾选即可。
