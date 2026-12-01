@@ -42,11 +42,7 @@ exit /b 1
 echo 使用 Python：%PY%
 echo.
 %PY% install.py
-if errorlevel 2 (
-    echo.
-    echo 上面提示 Python 版本太低，装好新版再双击本文件。
-    pause
-)
+rem install.py 自己会给出提示并等待按键，这里不再重复
 exit /b
 
 
