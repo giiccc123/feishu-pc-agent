@@ -54,10 +54,127 @@ _pending: dict[str, dict] = {}
 _pending_lock = threading.Lock()
 
 
+CARD_LIMIT = 3500
+
+
+def _to_lark_md(text: str) -> str:
+    """飞书 lark_md 只认粗体/斜体/删除线/链接，把其余 Markdown 摊平。"""
+    lines = []
+    for line in text.split("\n"):
+        if line.startswith("```"):
+            continue  # 代码围栏去掉，内容保留
+        heading = re.match(r"^(#{1,6})\s*(.+)$", line)
+        if heading:
+            lines.append(f"**{heading.group(2).strip()}**")
+            continue
+        bullet = re.match(r"^(\s*)[-*+]\s+(.+)$", line)
+        if bullet:
+            lines.append(f"{bullet.group(1)}• {bullet.group(2)}")
+            continue
+        if re.match(r"^\s*\|?[\s:|-]{6,}\|?\s*$", line):
+            continue  # 表格分隔线
+        if line.strip().startswith("|") and line.strip().endswith("|"):
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            lines.append("　".join(c for c in cells if c))
+            continue
+        lines.append(line)
+    merged = "\n".join(lines)
+    merged = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", merged)  # 图片语法去掉
+    return merged.strip()
+
+
+def _split_markdown(text: str, limit: int = CARD_LIMIT) -> list[str]:
+    """按段落切分，单段过长时按行拆，避免把一句话从中间劈开。"""
+    if len(text) <= limit:
+        return [text]
+
+    units: list[str] = []
+    for block in text.split("\n\n"):
+        if len(block) <= limit:
+            units.append(block)
+            continue
+        buffer = ""
+        for line in block.split("\n"):
+            while len(line) > limit:
+                if buffer:
+                    units.append(buffer)
+                    buffer = ""
+                units.append(line[:limit])
+                line = line[limit:]
+            if len(buffer) + len(line) + 1 > limit:
+                units.append(buffer)
+                buffer = line
+            else:
+                buffer = f"{buffer}\n{line}" if buffer else line
+        if buffer:
+            units.append(buffer)
+
+    chunks, current = [], ""
+    for unit in units:
+        if len(current) + len(unit) + 2 > limit:
+            if current:
+                chunks.append(current)
+            current = unit
+        else:
+            current = f"{current}\n\n{unit}" if current else unit
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def _card_v2(markdown: str) -> dict:
+    return {
+        "schema": "2.0",
+        "config": {"update_multi": True},
+        "body": {"elements": [{"tag": "markdown", "content": markdown}]},
+    }
+
+
+def _card_v1(markdown: str) -> dict:
+    return {
+        "config": {"wide_screen_mode": True},
+        "elements": [
+            {"tag": "div", "text": {"tag": "lark_md", "content": _to_lark_md(markdown)}}
+        ],
+    }
+
+
+def _send_card_once(chat_id: str, markdown: str) -> bool:
+    """优先用卡片 2.0（完整 Markdown），失败退到卡片 1.0，再失败退纯文本。"""
+    for builder in (_card_v2, _card_v1):
+        try:
+            error = _send_message(chat_id, "interactive", builder(markdown))
+        except Exception as exc:
+            print(f"[卡片] 发送异常：{exc}")
+            continue
+        if not error:
+            return True
+        print(f"[卡片] {builder.__name__} 失败：{error[:120]}")
+    _send_message(chat_id, "text", {"text": _to_lark_md(markdown)})
+    return True
+
+
+def _send_markdown(chat_id: str, text: str) -> None:
+    text = (text or "").strip()
+    if not text:
+        return
+    for chunk in _split_markdown(text):
+        _send_card_once(chat_id, chunk)
+
+
 def _reply(message_id: str, text: str) -> None:
+    """回复一条消息。优先渲染成卡片，让手机上的排版好看。"""
+    chat_id = _get_chat_id(message_id)
+    text = (text or "").strip()
+    if not text:
+        return
+    if chat_id:
+        _send_markdown(chat_id, text)
+        return
+    # 拿不到 chat_id 时退回纯文本引用回复
     body = (
         ReplyMessageRequestBody.builder()
-        .content(json.dumps({"text": text}, ensure_ascii=False))
+        .content(json.dumps({"text": _to_lark_md(text)}, ensure_ascii=False))
         .msg_type("text")
         .build()
     )
@@ -71,6 +188,20 @@ def _reply(message_id: str, text: str) -> None:
         print(f"[回复失败] code={response.code} msg={response.msg}")
 
 
+_CHAT_OF: dict[str, str] = {}
+
+
+def _remember_chat(message_id: str, chat_id: str) -> None:
+    _CHAT_OF[message_id] = chat_id
+    if len(_CHAT_OF) > 500:
+        for key in list(_CHAT_OF)[:200]:
+            _CHAT_OF.pop(key, None)
+
+
+def _get_chat_id(message_id: str) -> str:
+    return _CHAT_OF.get(message_id, "")
+
+
 def _extract_text(content: str) -> str:
     try:
         raw = json.loads(content).get("text", "")
@@ -80,21 +211,8 @@ def _extract_text(content: str) -> str:
 
 
 def _send(chat_id: str, text: str) -> None:
-    body = (
-        CreateMessageRequestBody.builder()
-        .receive_id(chat_id)
-        .msg_type("text")
-        .content(json.dumps({"text": text}, ensure_ascii=False))
-        .build()
-    )
-    request = CreateMessageRequest.builder().receive_id_type("chat_id").request_body(body).build()
-    try:
-        response = client.im.v1.message.create(request)
-    except Exception:
-        traceback.print_exc()
-        return
-    if not response.success():
-        print(f"[推送失败] code={response.code} msg={response.msg}")
+    """主动推送（定时任务等），同样走卡片渲染。"""
+    _send_markdown(chat_id, text)
 
 
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
@@ -435,6 +553,7 @@ def _handle_event(data: P2ImMessageReceiveV1) -> None:
         return
 
     open_id = _sender_open_id(data)
+    _remember_chat(message.message_id, event.message.chat_id)
     print(f"[收到消息] chat={event.message.chat_id} uid={open_id} 内容={text[:50]}")
 
     if text in {"/我是谁", "/id", "/whoami"}:
