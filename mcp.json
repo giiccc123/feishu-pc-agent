@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "video": {
+      "command": "python",
+      "args": ["插件/视频理解.py"],
+      "env": {}
+    }
+  }
+}

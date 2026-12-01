@@ -1,9 +1,15 @@
 {
   "mcpServers": {
+    "video": {
+      "command": "python",
+      "args": ["插件/视频理解.py"],
+      "env": {}
+    },
     "demo": {
       "command": "python",
       "args": ["插件/示例服务.py"],
-      "env": {}
+      "env": {},
+      "disabled": true
     }
   }
 }

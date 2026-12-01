@@ -99,6 +99,41 @@
 
 自己写插件：照 `插件/示例服务.py` 的样子，加函数 + `@app.tool()` 装饰器。
 
+### 自带插件：视频理解
+
+`插件/视频理解.py`，能读长视频——不是只看开头，而是全片建索引、按问题回查证据（思路参考 [Sense Now](https://github.com/canyueY/sense-now)）。
+
+| 工具 | 作用 |
+|---|---|
+| `video_index` | 给本地视频或 B 站/YouTube 链接建索引 |
+| `video_query` | 提问，返回带时间戳和证据编号的原文片段 |
+| `video_frames` | 在指定时间段补抽画面 |
+| `video_list` | 列出已建索引的视频 |
+
+用法：直接把 B 站链接发给机器人，说「这个视频讲了什么」。
+
+处理方式：
+
+```
+字幕优先（B站官方字幕 / 内嵌字幕轨 / 你给的 srt）
+  ↓ 都没有才走本地语音识别
+5 分钟一块，长视频也是全片覆盖
+  ↓
+提问时只加载命中的块，必要时回原时间补看画面
+```
+
+依赖：**FFmpeg 必需**（`winget install Gyan.FFmpeg`）；网络视频用 yt-dlp（缺了自动装）；没有字幕时用 faster-whisper（缺了自动装，首次要下模型）。
+
+可选配置：
+
+| 环境变量 | 默认 | 说明 |
+|---|---|---|
+| `VIDEO_MAX_HEIGHT` | 720 | 下载分辨率上限，调小省流量 |
+| `VIDEO_ASR_MODEL` | small | 语音识别模型，`tiny`/`base`/`small`/`medium` |
+| `VIDEO_ASR_MODEL` 走镜像 | — | 已默认设置 `HF_ENDPOINT=https://hf-mirror.com` |
+
+B 站需要登录才能看的视频，把 cookies 存成 `插件数据/bilibili-cookies.txt`。
+
 ## 安全说明
 
 这个程序的本质是**把电脑的控制权开放给一个 AI**，请务必注意：

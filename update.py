@@ -39,7 +39,7 @@ def main() -> None:
             if item.is_dir():
                 continue
             rel = item.relative_to(source)
-            if rel.name == ".env":
+            if rel.name in (".env", "mcp.json"):
                 continue  # 配置和密钥永远不覆盖
             target = ROOT / rel
             target.parent.mkdir(parents=True, exist_ok=True)
