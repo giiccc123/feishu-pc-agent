@@ -355,6 +355,27 @@ def _download_resource(
             handle.write(response.file.read())
     except Exception as exc:
         return "", f"写入失败：{exc}"
+
+    if kind == "image":
+        # 飞书发来的图片扩展名不可靠，按真实格式改名，免得后面嵌 PPT 时出错
+        try:
+            from PIL import Image
+
+            with Image.open(path) as image:
+                suffix = {
+                    "JPEG": ".jpg",
+                    "PNG": ".png",
+                    "GIF": ".gif",
+                    "WEBP": ".webp",
+                    "BMP": ".bmp",
+                }.get((image.format or "").upper())
+            if suffix and path.suffix.lower() != suffix:
+                renamed = path.with_suffix(suffix)
+                if not renamed.exists():
+                    path.rename(renamed)
+                    path = renamed
+        except Exception as exc:
+            print(f"[图片] 格式识别失败：{exc}")
     return str(path), ""
 
 
