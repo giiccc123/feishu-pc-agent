@@ -307,27 +307,6 @@ TOOLS = [
     {
         "type": "function",
         "function": {
-            "name": "propose_upgrade",
-            "description": "给自己增加新工具或修改行为：提交修改后的 tools.py 或 agent.py 全文。会先做语法检查，通过后必须由用户发 /应用升级 才生效。只有在现有工具确实做不到、且写脚本也解决不了时才用。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "file_name": {
-                        "type": "string",
-                        "description": "只能是 tools.py 或 agent.py",
-                    },
-                    "content": {
-                        "type": "string",
-                        "description": "修改后的完整文件内容，必须是整份文件，不能是片段",
-                    },
-                },
-                "required": ["file_name", "content"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
             "name": "search_papers",
             "description": "检索最新学术论文（arXiv），按投稿时间倒序返回标题、作者、日期、摘要、链接。用户要「找论文」「最新研究」时用它，比 web_search 准得多。关键词用英文。",
             "parameters": {
@@ -1356,6 +1335,23 @@ GUI_TOOLS = {
 }
 
 
+# ---------- MCP 插件 ----------
+
+_MCP = None
+
+
+def init_mcp(manager) -> None:
+    """由 main 在启动时注入 MCP 管理器。"""
+    global _MCP
+    _MCP = manager
+
+
+def all_tools() -> list[dict]:
+    """内置工具 + MCP 插件工具。"""
+    extra = _MCP.tool_schemas() if _MCP is not None else []
+    return TOOLS + extra
+
+
 def run_tool(
     name: str,
     arguments: str,
@@ -1366,6 +1362,11 @@ def run_tool(
         args = json.loads(arguments or "{}")
     except json.JSONDecodeError:
         return f"参数不是合法 JSON: {arguments}"
+
+    if name.startswith("mcp__"):
+        if _MCP is None:
+            return "MCP 插件没有启动（检查程序目录下有没有 mcp.json）"
+        return _MCP.call(name, args)
 
     if name in GUI_TOOLS and not takeover:
         return "还没开启接管模式。请先让用户发送 /接管，再操作鼠标键盘。"
@@ -1415,10 +1416,6 @@ def run_tool(
             return _web_search(args["query"], args.get("count", 5))
         if name == "search_papers":
             return _search_papers(args["query"], args.get("count", 5))
-        if name == "propose_upgrade":
-            import upgrade
-
-            return upgrade.propose(args["file_name"], args["content"])
         if name == "download_images":
             return _download_images(args["query"], args.get("count", 3))
         if name == "view_image":

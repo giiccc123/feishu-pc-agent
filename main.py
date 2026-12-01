@@ -24,11 +24,12 @@ from lark_oapi.api.im.v1 import (
 )
 
 import config
-import upgrade
 from agent import handle_message, reset_history
 from macro import Recorder, list_macros, replay
 from scheduler import Scheduler
-from tools import run_tool, set_file_sender
+from mcp_bridge import McpManager
+from tools import all_tools, init_mcp, run_tool, set_file_sender
+mcp = McpManager()
 
 client = lark.Client.builder().app_id(config.FEISHU_APP_ID).app_secret(config.FEISHU_APP_SECRET).build()
 
@@ -482,30 +483,18 @@ def _handle_event(data: P2ImMessageReceiveV1) -> None:
         _reply(message.message_id, list_macros())
         return
 
-    if text in {"/应用升级", "/升级"}:
-        result = upgrade.apply()
-        _reply(message.message_id, result)
-        if upgrade.RESTART_FLAG.exists():
-            print("[升级] 准备重启…")
-            time.sleep(1.0)
-            os._exit(0)
+    if text in {"/插件", "/插件列表"}:
+        _reply(message.message_id, mcp.summary())
         return
 
-    if text in {"/回滚", "/回滚升级"}:
-        result = upgrade.rollback()
-        _reply(message.message_id, result)
-        if upgrade.RESTART_FLAG.exists():
-            print("[回滚] 准备重启…")
-            time.sleep(1.0)
-            os._exit(0)
-        return
-
-    if text in {"/放弃升级"}:
-        _reply(message.message_id, upgrade.drop())
-        return
-
-    if text in {"/升级记录"}:
-        _reply(message.message_id, upgrade.history())
+    if text in {"/插件重载", "/重载插件"}:
+        _reply(message.message_id, "正在重载插件…")
+        result = mcp.restart()
+        _reply(
+            message.message_id,
+            (result or "没有找到 mcp.json，插件未加载。")
+            + f"\n当前 {len(tools.all_tools())} 个工具可用。",
+        )
         return
 
     if text in TAKEOVER_ON_WORDS:
@@ -572,7 +561,7 @@ def _ensure_deps() -> None:
     import subprocess
 
     missing = []
-    for module in ("pyautogui", "pyperclip", "pywinauto", "pynput"):
+    for module in ("pyautogui", "pyperclip", "pywinauto", "pynput", "mcp"):
         try:
             importlib.import_module(module)
         except Exception:
@@ -612,6 +601,12 @@ def main() -> None:
     print(f"步数上限: {steps}（超时 {config.MAX_RUN_SECONDS // 60} 分钟后自动停）")
     print(f"工作目录: {config.WORKSPACE}")
     print(f"危险命令确认等待: {config.APPROVAL_TIMEOUT}s")
+    summary = mcp.start()
+    init_mcp(mcp)
+    if summary:
+        print(summary)
+    else:
+        print(f"内置工具: {len(all_tools())} 个（没有找到 mcp.json，未加载插件）")
     Scheduler(_run_scheduled).start()
     print("正在连接飞书长连接…")
 

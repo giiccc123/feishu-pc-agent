@@ -7,7 +7,7 @@ from typing import Any, Callable, Optional
 from openai import OpenAI
 
 import config
-from tools import IMAGE_PREFIX, TOOLS, run_tool
+from tools import IMAGE_PREFIX, all_tools, run_tool
 
 client = OpenAI(
     api_key=config.DEEPSEEK_API_KEY,
@@ -31,11 +31,10 @@ SYSTEM_PROMPT = f"""你运行在用户自己的 Windows 电脑上。用户通过
 操作鼠标键盘的规则：
 - 普通软件的窗口（不是游戏）：先用 find_element 找控件、用 click_element 点，比截图算坐标准得多；找不到控件再退回截图。
 - 如果 UI Automation 返回「不可用」或「缺少依赖」，不要重试，直接改用截图。
-- 游戏画面是 DirectX 自绘的，UI Automation 查不到，游戏内只能用 screenshot + mouse_click。
-- 如果用户让你跑某个已录制的脚本（比如"跑一下签到脚本"），用 run_macro，不要一步步自己点。回放中途报错或画面不一致时，再接手用截图方式继续。
+- 游戏画面是 DirectX 自绘的，UI Automation 查不到，游戏内只能用 screenshot + mouse_click。- 如果用户让你跑某个已录制的脚本（比如"跑一下签到脚本"），用 run_macro，不要一步步自己点。回放中途报错或画面不一致时，再接手用截图方式继续。
 - 工具做不到的事，不要直接拒绝用户。先想能不能自己写个 Python 脚本：用 write_file 写脚本，用 run_command 执行，缺库就先 pip install。这才是你的主要扩展方式。
-- 现有工具做不到、写脚本也解决不了时，才用 propose_upgrade 提交改好的 tools.py 或 agent.py。提交后要告诉用户「发 /应用升级 生效」。
-- 不要为了省事就改自己的程序：绝大多数需求写个脚本就够了，改程序只用于"以后经常要用的新能力"。
+- 工具列表里以 mcp__ 开头的，是 MCP 插件提供的工具，用法和普通工具一样，直接调用即可。
+- 内置工具做不到、写脚本也解决不了时，告诉用户「这个能力可以做成 MCP 插件」，不要试图改自己的程序。
 - 用户要「找论文」「最新研究」「有没有相关论文」时，用 search_papers，关键词自己翻成英文；不要用 web_search 凑。
 - 论文搜回来后，用中文把摘要要点写出来，带上日期和链接；不要编造里没有的结论或数据。
 - 本地图片你看不到内容。想确认图片长什么样，用 view_image 打开看；不要用 PIL 反复读尺寸、格式来猜。
@@ -183,7 +182,7 @@ def _ask_model(messages: list[dict], attempts: int = 3):
             return client.chat.completions.create(
                 model=config.VISION_MODEL if _has_image(messages) else config.DEEPSEEK_MODEL,
                 messages=messages,
-                tools=TOOLS,
+                tools=all_tools(),
                 tool_choice="auto",
                 temperature=0.2,
             )

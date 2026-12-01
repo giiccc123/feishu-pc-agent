@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "demo": {
+      "command": "python",
+      "args": ["插件/示例服务.py"],
+      "env": {}
+    }
+  }
+}

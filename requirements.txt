@@ -5,3 +5,4 @@ pyautogui>=0.9.54
 pyperclip>=1.8.2
 pywinauto>=0.6.8
 pynput>=1.7.6
+mcp>=1.2.0

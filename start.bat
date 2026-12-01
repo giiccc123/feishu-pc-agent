@@ -23,13 +23,6 @@ echo 正在启动，看到「正在连接飞书长连接...」就成功了，这
 echo 手机上给机器人发消息即可。关闭本窗口 = 机器人下线。
 echo.
 "%PY%" main.py
-if exist ".restart" (
-    del ".restart" >nul 2>&1
-    echo.
-    echo 已应用新版本，正在重启...
-    echo.
-    goto run
-)
 echo.
 echo 程序已退出。按任意键关闭窗口。
 pause >nul

@@ -10,9 +10,7 @@
 脚本/
 图片/
 收到的文件/
-待升级/
-备份/
-.restart
+插件/__pycache__/
 
 # Python
 __pycache__/
