@@ -307,6 +307,27 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "search_papers",
+            "description": "检索最新学术论文（arXiv），按投稿时间倒序返回标题、作者、日期、摘要、链接。用户要「找论文」「最新研究」时用它，比 web_search 准得多。关键词用英文。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "英文关键词，例如 decryption mechanism、large language model",
+                    },
+                    "count": {
+                        "type": "integer",
+                        "description": "返回几篇，默认 5，最多 20",
+                    },
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "web_search",
             "description": "上网搜索，返回若干条结果（标题、网址、摘要）。查资料、找资源、看新闻都先用它，再用 fetch_url 打开具体页面细看。",
             "parameters": {
@@ -1029,6 +1050,57 @@ def _download_images(query: str, count: int = 3) -> str:
     return f"已下载 {len(saved)} 张「{query}」的图片：\n" + "\n".join(saved)
 
 
+def _search_papers(query: str, count: int = 5) -> str:
+    """查 arXiv 最新论文，按投稿时间倒序。"""
+    import xml.etree.ElementTree as ET
+    from urllib.parse import quote
+
+    query = (query or "").strip()
+    if not query:
+        return "关键词不能为空。"
+    limit = max(1, min(20, int(count or 5)))
+
+    url = (
+        "https://export.arxiv.org/api/query"
+        f"?search_query=all:{quote(query)}"
+        f"&sortBy=submittedDate&sortOrder=descending&max_results={limit}"
+    )
+    try:
+        raw = _http_get(url, timeout=30)
+    except Exception as exc:
+        return f"arXiv 查询失败：{exc}"
+
+    try:
+        root = ET.fromstring(raw)
+    except Exception as exc:
+        return f"arXiv 返回内容解析失败：{exc}"
+
+    ns = {"a": "http://www.w3.org/2005/Atom"}
+    entries = root.findall("a:entry", ns)
+    if not entries:
+        return f"arXiv 上没有找到「{query}」相关的论文，换个更通用的英文关键词试试。"
+
+    lines = []
+    for index, entry in enumerate(entries, 1):
+        title = " ".join((entry.findtext("a:title", "", ns) or "").split())
+        published = (entry.findtext("a:published", "", ns) or "")[:10]
+        summary = " ".join((entry.findtext("a:summary", "", ns) or "").split())
+        authors = [
+            (a.findtext("a:name", "", ns) or "")
+            for a in entry.findall("a:author", ns)
+        ]
+        author_text = ", ".join(authors[:3]) + (" 等" if len(authors) > 3 else "")
+        link = (entry.findtext("a:id", "", ns) or "").strip()
+        pdf = link.replace("/abs/", "/pdf/") if "/abs/" in link else ""
+        lines.append(
+            f"{index}. {title}\n"
+            f"   {published} · {author_text or '作者未知'}\n"
+            f"   摘要：{summary[:280]}...\n"
+            f"   {link}" + (f"　PDF: {pdf}" if pdf else "")
+        )
+    return f"「{query}」最新 {len(entries)} 篇（arXiv，按投稿时间倒序）：\n" + "\n".join(lines)
+
+
 def _fetch_url(url: str, max_chars: int = 4000) -> str:
     import re as _re
     from urllib.request import Request, urlopen
@@ -1320,6 +1392,8 @@ def run_tool(
             return _fetch_url(args["url"], args.get("max_chars", 4000))
         if name == "web_search":
             return _web_search(args["query"], args.get("count", 5))
+        if name == "search_papers":
+            return _search_papers(args["query"], args.get("count", 5))
         if name == "download_images":
             return _download_images(args["query"], args.get("count", 3))
         if name == "view_image":
