@@ -1,6 +1,7 @@
 import base64
 import ctypes
 import hashlib
+import http.cookiejar
 import io
 import json
 import locale
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -329,14 +331,23 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "web_search",
-            "description": "上网搜索，返回若干条结果（标题、网址、摘要）。查资料、找资源、看新闻都先用它，再用 fetch_url 打开具体页面细看。",
+            "description": "联网搜索，返回标题、网址、摘要。默认搜网页；提到 B站/视频会加搜B站，提到 GitHub/仓库/源码会加搜代码仓库。查资料、找教程、找视频都先用它，再用 fetch_url 打开具体页面。",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "query": {"type": "string", "description": "搜索关键词"},
                     "count": {
                         "type": "integer",
-                        "description": "返回几条，默认 5",
+                        "description": "每个来源返回几条，默认 5",
+                    },
+                    "source": {
+                        "type": "string",
+                        "enum": ["auto", "web", "bilibili", "github", "wiki", "stack"],
+                        "description": "搜索来源，默认 auto 自动判断",
+                    },
+                    "days": {
+                        "type": "integer",
+                        "description": "只看最近几天的结果，0 表示不限",
                     },
                 },
                 "required": ["query"],
@@ -861,6 +872,11 @@ _UA = (
     "(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
 )
 
+# 共用 cookie，B 站这类站点先访问首页拿到 buvid 才不返回 412
+_COOKIE_JAR = http.cookiejar.CookieJar()
+_OPENER = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(_COOKIE_JAR))
+_BILI_WARMED = False
+
 
 def _http_get(url: str, timeout: int = 25, referer: str = "") -> str:
     import gzip
@@ -881,7 +897,7 @@ def _http_get(url: str, timeout: int = 25, referer: str = "") -> str:
         headers["Referer"] = referer
 
     request = Request(url, headers=headers)
-    with urlopen(request, timeout=timeout) as response:
+    with _OPENER.open(request, timeout=timeout) as response:
         raw = response.read(6_000_000)
         encoding = (response.headers.get("Content-Encoding") or "").lower()
         charset = response.headers.get_content_charset() or ""
@@ -942,57 +958,240 @@ def _parse_bing(page: str) -> list[tuple[str, str, str]]:
     return items
 
 
-def _parse_duckduckgo(page: str) -> list[tuple[str, str, str]]:
-    import html as html_lib
-
+def _parse_generic(page: str) -> list[tuple[str, str, str]]:
+    """必应改版时的兜底：直接抓所有 h2 里的链接。"""
     items = []
-    titles = re.findall(
-        r'<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', page, re.S
-    )
-    snippets = re.findall(r'class="result__snippet"[^>]*>(.*?)</a>', page, re.S)
-    for index, (url, title) in enumerate(titles):
-        snippet = _strip_tags(snippets[index]) if index < len(snippets) else ""
-        items.append((_strip_tags(title), html_lib.unescape(url), snippet))
+    for match in re.finditer(
+        r'<h2[^>]*>\s*<a[^>]*href="(https?://[^"]+)"[^>]*>(.*?)</a>', page, re.S
+    ):
+        title = _strip_tags(match.group(2))
+        if title and len(title) > 4:
+            items.append((title, match.group(1), ""))
     return items
 
 
-def _web_search(query: str, count: int = 5) -> str:
+_FILLER = re.compile(
+    r"^(?:请|麻烦)?(?:帮我|给我|替我)?"
+    r"(?:找一下|找一找|找几个|找些|搜一下|搜搜|搜索一下|查一下|查查|看看|了解一下|推荐一下)?"
+    r"(?:一些|几个|一些个|相关的|有关的)?"
+)
+
+
+_SITE_WORDS = re.compile(
+    r"^(?:在|去|到)?(?:b\s*站|bilibili|哔哩哔哩|you\s*tube|油管|知乎|微博|小红书|"
+    r"github|git\s*hub|维基百科|wiki)(?:上|里|中|上面)?的?\s*",
+    re.I,
+)
+
+
+def _clean_query(query: str) -> str:
+    """把口语化的整句收拾成关键词，别把「帮我找几个」也丢给搜索引擎。"""
+    text = (query or "").strip()
+    quoted = re.search(r"[「\"'“]([^」\"'”]{2,40})[」\"'”]", text)
+    if quoted:
+        text = quoted.group(1).strip()
+    if len(text) <= 12:
+        return _SITE_WORDS.sub("", text).strip() or text
+    cleaned = _FILLER.sub("", text).strip("　 ，,。.！!？?")
+    cleaned = _SITE_WORDS.sub("", cleaned).strip()
+    cleaned = re.sub(r"^(?:搜索|搜|查找|找|查)(?=[A-Za-z0-9])", "", cleaned).strip()
+    cleaned = re.sub(r"^(?:的|了|吧|呢|啊)", "", cleaned).strip()
+    cleaned = re.sub(r"(?:吧|呢|啊|呀)$", "", cleaned).strip()
+    cleaned = re.sub(r"(?:上的|里的|中的)$", "", cleaned).strip()
+    return cleaned or text
+
+
+def _web_search(query: str, count: int = 5, source: str = "auto", days: int = 0) -> str:
+    """多源搜索：网页 / B站视频 / GitHub 仓库 / 维基百科 / StackOverflow。"""
     from urllib.parse import quote, unquote
 
     limit = max(1, min(10, int(count or 5)))
-    query = (query or "").strip()
+    query = _clean_query(query)
     if not query:
         return "搜索关键词不能为空。"
 
-    endpoints = [
-        ("必应", f"https://cn.bing.com/search?q={quote(query)}&ensearch=0"),
-        ("必应国际", f"https://www.bing.com/search?q={quote(query)}"),
-        ("DuckDuckGo", f"https://html.duckduckgo.com/html/?q={quote(query)}"),
-    ]
+    def search_bing() -> list[tuple[str, str, str]]:
+        urls = [f"https://cn.bing.com/search?q={quote(query)}"]
+        if days:
+            urls[0] += f"&qft=%2Bfilterui%3Aage-lt{max(1, int(days)) * 1440}"
+        urls.append(f"https://www.bing.com/search?q={quote(query)}")
+        for url in urls:
+            try:
+                page = _http_get(url)
+            except Exception as exc:
+                print(f"[搜索] 必应失败：{exc}")
+                continue
+            items = _parse_bing(page) or _parse_generic(page)
+            if items:
+                return items
+            print("[搜索] 必应没解析到结果")
+        return []
 
-    for name, url in endpoints:
+    def search_bilibili() -> list[tuple[str, str, str]]:
+        global _BILI_WARMED
+        if not _BILI_WARMED:
+            try:
+                _http_get("https://www.bilibili.com/", timeout=15)
+            except Exception as exc:
+                print(f"[搜索] B站预热失败：{exc}")
+            _BILI_WARMED = True
+        url = (
+            "https://api.bilibili.com/x/web-interface/search/type"
+            f"?search_type=video&keyword={quote(query)}&page=1"
+        )
+        payload = {}
+        for attempt in range(2):
+            try:
+                payload = json.loads(
+                    _http_get(url, referer="https://www.bilibili.com/")
+                )
+                break
+            except Exception as exc:
+                print(f"[搜索] B站失败（第 {attempt + 1} 次）：{exc}")
+                time.sleep(1.5)
+        if payload.get("code") != 0:
+            print(f"[搜索] B站返回 {payload.get('code')}")
+            return []
+        items = []
+        for video in (payload.get("data") or {}).get("result") or []:
+            title = _strip_tags(str(video.get("title", "")))
+            bvid = video.get("bvid", "")
+            if not title or not bvid:
+                continue
+            play = video.get("play") or 0
+            detail = (
+                f"UP主 {video.get('author', '')} | 时长 {video.get('duration', '')} "
+                f"| 播放 {play}"
+            )
+            items.append((title, f"https://www.bilibili.com/video/{bvid}", detail))
+        return items
+
+    def search_github() -> list[tuple[str, str, str]]:
+        url = (
+            "https://api.github.com/search/repositories"
+            f"?q={quote(query)}&sort=stars&order=desc&per_page={limit}"
+        )
         try:
-            page = _http_get(url)
+            payload = json.loads(_http_get(url, referer="https://github.com/"))
         except Exception as exc:
-            print(f"[搜索] {name} 失败：{exc}")
-            continue
+            print(f"[搜索] GitHub 失败：{exc}")
+            return []
+        items = []
+        for repo in payload.get("items") or []:
+            name = repo.get("full_name", "")
+            if not name:
+                continue
+            detail = (
+                f"★{repo.get('stargazers_count', 0)} | "
+                f"{(repo.get('description') or '无简介')[:100]}"
+            )
+            items.append((name, repo.get("html_url", ""), detail))
+        return items
 
-        items = _parse_bing(page) if "bing" in url else _parse_duckduckgo(page)
-        if not items:
-            print(f"[搜索] {name} 没有解析到结果")
-            continue
+    def search_wiki() -> list[tuple[str, str, str]]:
+        url = (
+            "https://zh.wikipedia.org/w/api.php?action=query&list=search"
+            f"&srsearch={quote(query)}&format=json&utf8=1&srlimit={limit}"
+        )
+        try:
+            payload = json.loads(_http_get(url))
+        except Exception as exc:
+            print(f"[搜索] 维基失败：{exc}")
+            return []
+        items = []
+        for hit in (payload.get("query") or {}).get("search") or []:
+            title = hit.get("title", "")
+            if not title:
+                continue
+            items.append(
+                (
+                    title,
+                    f"https://zh.wikipedia.org/wiki/{quote(title)}",
+                    _strip_tags(hit.get("snippet", ""))[:120],
+                )
+            )
+        return items
 
+    def search_stack() -> list[tuple[str, str, str]]:
+        url = (
+            "https://api.stackexchange.com/2.3/search/advanced"
+            f"?order=desc&sort=relevance&q={quote(query)}"
+            f"&site=stackoverflow&pagesize={limit}"
+        )
+        try:
+            payload = json.loads(_http_get(url))
+        except Exception as exc:
+            print(f"[搜索] StackOverflow 失败：{exc}")
+            return []
+        items = []
+        for hit in payload.get("items") or []:
+            title = hit.get("title", "")
+            if not title:
+                continue
+            detail = (
+                f"★{hit.get('score', 0)} | 回答 {hit.get('answer_count', 0)} | "
+                f"{'已解决' if hit.get('is_answered') else '未解决'}"
+            )
+            items.append((title, hit.get("link", ""), detail))
+        return items
+
+    engines = {
+        "web": ("网页", search_bing),
+        "bilibili": ("B站视频", search_bilibili),
+        "github": ("GitHub 仓库", search_github),
+        "wiki": ("维基百科", search_wiki),
+        "stack": ("StackOverflow", search_stack),
+    }
+
+    chosen = []
+    if source and source != "auto":
+        if source not in engines:
+            return "source 只能是 auto / web / bilibili / github / wiki / stack。"
+        chosen = [source]
+    else:
+        chosen = ["web"]
+        if re.search(r"b\s*站|bilibili|视频|教程|up主|vlog|直播", query, re.I):
+            chosen.append("bilibili")
+        if re.search(r"github|仓库|开源|repo|源码|项目地址", query, re.I):
+            chosen.append("github")
+        if re.search(r"维基|wiki|百科", query, re.I):
+            chosen.append("wiki")
+
+    blocks = []
+    seen = set()
+    for name in chosen:
+        label, func = engines[name]
+        try:
+            items = func()
+        except Exception as exc:
+            print(f"[搜索] {label} 异常：{exc}")
+            items = []
         lines = []
-        for index, (title, link, snippet) in enumerate(items[:limit], 1):
+        for title, link, snippet in items:
             if "duckduckgo.com/l/?uddg=" in link:
                 link = unquote(link.split("uddg=")[1].split("&")[0])
-            lines.append(f"{index}. {title}\n   {link}\n   {snippet[:150]}")
-        return f"「{query}」的搜索结果（来自{name}）：\n" + "\n".join(lines)
+            if link in seen:
+                continue
+            seen.add(link)
+            position = len(lines) + 1
+            lines.append(f"{position}. {title}\n   {link}\n   {snippet[:150]}")
+            if len(lines) >= limit:
+                break
+        if lines:
+            blocks.append(f"【{label}】\n" + "\n".join(lines))
+        elif len(chosen) == 1:
+            blocks.append(f"【{label}】没有结果")
 
-    return (
-        f"没能搜到「{query}」的结果：三个搜索源都没返回内容，"
-        "可能是网络不通或被拦截。可以换个关键词，或直接给我一个网址让我抓。"
-    )
+    if not blocks or all("没有结果" in b for b in blocks):
+        return (
+            f"没能搜到「{query}」的结果：{len(chosen)} 个来源都没返回内容，"
+            "可能是网络不通或被拦截。换个关键词，或直接给我一个网址让我抓。"
+        )
+
+    header = f"「{query}」的搜索结果"
+    if days:
+        header += f"（最近 {days} 天）"
+    return header + "：\n\n" + "\n\n".join(blocks)
 
 
 def _view_image(path: str) -> str:
@@ -1610,7 +1809,12 @@ def run_tool(
                 args["url"], args.get("max_chars", 4000), args.get("mode", "markdown")
             )
         if name == "web_search":
-            return _web_search(args["query"], args.get("count", 5))
+            return _web_search(
+                args["query"],
+                args.get("count", 5),
+                args.get("source", "auto"),
+                args.get("days", 0),
+            )
         if name == "search_papers":
             return _search_papers(args["query"], args.get("count", 5))
         if name == "download_images":

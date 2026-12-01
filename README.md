@@ -62,6 +62,27 @@
 | `SCREENSHOT_MONITOR` | 截哪块屏：`focus`（前台窗口所在屏）/ `primary` / `all` |
 | `SCREENSHOT_MAX_SIDE` | 截图最长边像素，默认 1024 |
 
+### 搜索
+
+`web_search` 支持多个来源，默认自动判断：
+
+| 来源 | 说明 |
+|---|---|
+| `web` | 必应网页搜索（默认） |
+| `bilibili` | B 站视频（返回 BV 号，可直接喂给视频插件） |
+| `github` | GitHub 仓库，按 star 排序 |
+| `wiki` | 中文维基百科 |
+| `stack` | StackOverflow 问答 |
+
+提到「B站/视频/教程」会自动加搜 B 站，提到「GitHub/仓库/源码」会加搜代码仓库。也可以显式指定 `source`。
+
+其他细节：
+
+- 自动清理口语化关键词（「帮我找几个」→ 去掉），只把真正的关键词交给搜索引擎
+- 自动剥离站点词（「在 B 站上的」→ 清掉），提高结果相关性
+- `days=N` 只看最近 N 天
+- 共用 cookie：B 站会先访问首页拿 buvid，避免接口返回 412
+
 ### 网页抓取
 
 `fetch_url` 会把网页转成 Markdown，而不是揉成一坨纯文本：
