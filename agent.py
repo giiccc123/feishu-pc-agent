@@ -1,5 +1,6 @@
 import threading
 import hashlib
+import os
 import time
 from collections import defaultdict, deque
 from typing import Any, Callable, Optional
@@ -9,12 +10,42 @@ from openai import OpenAI
 import config
 from tools import IMAGE_PREFIX, all_tools, run_tool
 
-client = OpenAI(
-    api_key=config.DEEPSEEK_API_KEY,
-    base_url=config.DEEPSEEK_BASE_URL,
-    timeout=float(config.MODEL_TIMEOUT),
-    max_retries=0,  # 重试由 _ask_model 自己做，带日志和退避
-)
+
+def _make_client(ignore_proxy: bool = False) -> OpenAI:
+    kwargs = {}
+    if ignore_proxy:
+        # 有些代理软件（Clash、SakuraCat 等）会设全局代理，
+        # httpx 会自动读 HTTP_PROXY/HTTPS_PROXY，导致连不上国内接口。
+        import httpx
+
+        kwargs["http_client"] = httpx.Client(
+            trust_env=False, timeout=float(config.MODEL_TIMEOUT)
+        )
+    return OpenAI(
+        api_key=config.DEEPSEEK_API_KEY,
+        base_url=config.DEEPSEEK_BASE_URL,
+        timeout=float(config.MODEL_TIMEOUT),
+        max_retries=0,  # 重试由 _ask_model 自己做，带日志和退避
+        **kwargs,
+    )
+
+
+client = _make_client(ignore_proxy=config.LLM_NO_PROXY)
+_direct_client: Optional[OpenAI] = None
+
+
+def _has_proxy_env() -> bool:
+    return any(
+        os.environ.get(key)
+        for key in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY")
+    )
+
+
+def _get_direct_client() -> OpenAI:
+    global _direct_client
+    if _direct_client is None:
+        _direct_client = _make_client(ignore_proxy=True)
+    return _direct_client
 
 SYSTEM_PROMPT = f"""你运行在用户自己的 Windows 电脑上。用户通过飞书手机端发消息，你要在他电脑上把事做完再回复。
 
@@ -182,11 +213,17 @@ def _is_retryable(exc: Exception) -> bool:
 
 
 def _ask_model(messages: list[dict], attempts: int = 3):
-    """调用模型，失败自动重试，避免一次网络抖动就把整个任务废掉。"""
+    """调用模型，失败自动重试，避免一次网络抖动就把整个任务废掉。
+
+    如果连续失败且系统里配了代理，会切到「无视代理」的直连再试一次——
+    国内接口被 Clash/SakuraCat 之类的全局代理挡住是很常见的情况。
+    """
     last: Optional[Exception] = None
+    active = client
+    tried_direct = config.LLM_NO_PROXY  # 已经直连了就不用再切
     for attempt in range(attempts):
         try:
-            return client.chat.completions.create(
+            return active.chat.completions.create(
                 model=config.VISION_MODEL if _has_image(messages) else config.DEEPSEEK_MODEL,
                 messages=messages,
                 tools=all_tools(),
@@ -194,9 +231,19 @@ def _ask_model(messages: list[dict], attempts: int = 3):
                 temperature=0.2,
             )
         except Exception as exc:
-            if _is_context_error(exc) or not _is_retryable(exc) or attempt == attempts - 1:
+            if _is_context_error(exc):
+                raise
+            if not _is_retryable(exc):
                 raise
             last = exc
+            if not tried_direct and _has_proxy_env():
+                tried_direct = True
+                active = _get_direct_client()
+                print("[重试] 检测到系统代理，改为直连重试")
+                time.sleep(1)
+                continue
+            if attempt == attempts - 1:
+                raise
             wait = 3 * (attempt + 1)
             print(f"[重试] 模型调用失败（{exc.__class__.__name__}），{wait} 秒后重试")
             time.sleep(wait)
@@ -247,8 +294,10 @@ def handle_message(
             if _is_retryable(exc):
                 print(f"[中止] 模型接口连续失败：{exc}")
                 answer = (
-                    "模型接口连续几次超时/连不上，我先停下了（不是你的操作问题）。\n"
-                    "通常是网络波动或服务繁忙，过一会儿说「继续」我就接着做。"
+                    "模型接口连续几次连不上，我先停下了（不是你的操作问题）。\n"
+                    "常见原因：代理/VPN 把 api.deepseek.com 挡住了、网络抖动、服务繁忙。\n"
+                    "可以先关掉代理软件再发「继续」，或者在 .env 里加一行 "
+                    "LLM_NO_PROXY=1 后重启。"
                 )
                 break
             raise

@@ -58,6 +58,9 @@ else:
 # 单次调用模型的最长等待秒数，超时会自动重试
 MODEL_TIMEOUT = int(os.getenv("MODEL_TIMEOUT", "180"))
 
+# 设为 1 表示调模型时无视系统代理（HTTP_PROXY 等），走直连
+LLM_NO_PROXY = os.getenv("LLM_NO_PROXY", "").strip().lower() in ("1", "true", "yes", "on")
+
 # 单次任务最长运行时间（秒），防止原地空转一直烧 token
 MAX_RUN_SECONDS = int(os.getenv("MAX_RUN_SECONDS", "3600"))
 COMMAND_TIMEOUT = int(os.getenv("COMMAND_TIMEOUT", "120"))
