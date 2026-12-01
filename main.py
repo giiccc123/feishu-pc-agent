@@ -561,7 +561,7 @@ def _ensure_deps() -> None:
     import subprocess
 
     missing = []
-    for module in ("pyautogui", "pyperclip", "pywinauto", "pynput", "mcp"):
+    for module in ("pyautogui", "pyperclip", "pywinauto", "pynput", "mcp", "trafilatura"):
         try:
             importlib.import_module(module)
         except Exception:

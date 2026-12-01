@@ -347,7 +347,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "fetch_url",
-            "description": "抓取一个网页或接口地址的文字内容。用于查资料、读文档、看新闻。返回纯文本。",
+            "description": "抓取网页并转成干净的 Markdown（自动去掉导航、广告、页脚）。查资料、读文档、看文章用它。B站链接走官方接口拿标题和简介，GitHub 仓库直接取原始 README。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -355,6 +355,11 @@ TOOLS = [
                     "max_chars": {
                         "type": "integer",
                         "description": "最多返回多少字，默认 4000",
+                    },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["markdown", "text"],
+                        "description": "markdown 保留标题列表链接（默认），text 只要纯文字更省 token",
                     },
                 },
                 "required": ["url"],
@@ -851,23 +856,66 @@ def _wait_process(keyword: str, timeout: int = 60) -> str:
     return f"{timeout} 秒内新出现的进程：{', '.join(new[:15]) or '无'}"
 
 
-def _http_get(url: str, timeout: int = 25) -> str:
+_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+)
+
+
+def _http_get(url: str, timeout: int = 25, referer: str = "") -> str:
+    import gzip
+    import zlib
     from urllib.request import Request, urlopen
 
-    request = Request(
-        url,
-        headers={
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                "(KHTML, like Gecko) Chrome/122.0 Safari/537.36"
-            ),
-            "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
-        },
-    )
+    headers = {
+        "User-Agent": _UA,
+        "Accept": (
+            "text/html,application/xhtml+xml,application/xml;q=0.9,"
+            "application/json;q=0.8,*/*;q=0.7"
+        ),
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+        "Accept-Encoding": "gzip, deflate",
+        "Cache-Control": "no-cache",
+    }
+    if referer:
+        headers["Referer"] = referer
+
+    request = Request(url, headers=headers)
     with urlopen(request, timeout=timeout) as response:
-        raw = response.read(3_000_000)
-        charset = response.headers.get_content_charset() or "utf-8"
-    return raw.decode(charset, errors="replace")
+        raw = response.read(6_000_000)
+        encoding = (response.headers.get("Content-Encoding") or "").lower()
+        charset = response.headers.get_content_charset() or ""
+
+    if "gzip" in encoding:
+        try:
+            raw = gzip.decompress(raw)
+        except Exception:
+            pass
+    elif "deflate" in encoding:
+        try:
+            raw = zlib.decompress(raw, -zlib.MAX_WBITS)
+        except Exception:
+            pass
+
+    if not charset:
+        head = raw[:4096].decode("ascii", errors="ignore")
+        found = re.search(r'charset\s*=\s*["\']?([\w-]+)', head, re.I)
+        charset = found.group(1) if found else "utf-8"
+
+    try:
+        text = raw.decode(charset, errors="replace")
+    except LookupError:
+        text = raw.decode("utf-8", errors="replace")
+
+    # 有些中文站声明 utf-8 实际是 gbk，乱码比例高就换一种解一次
+    if text.count("\ufffd") > 20 and charset.lower() not in ("gbk", "gb18030", "gb2312"):
+        try:
+            alt = raw.decode("gb18030", errors="replace")
+            if alt.count("\ufffd") < text.count("\ufffd"):
+                text = alt
+        except Exception:
+            pass
+    return text
 
 
 def _strip_tags(text: str) -> str:
@@ -1101,29 +1149,176 @@ def _search_papers(query: str, count: int = 5) -> str:
     return f"「{query}」最新 {len(entries)} 篇（arXiv，按投稿时间倒序）：\n" + "\n".join(lines)
 
 
-def _fetch_url(url: str, max_chars: int = 4000) -> str:
-    import re as _re
-    from urllib.request import Request, urlopen
+def _fallback_markdown(html: str) -> str:
+    """没有 trafilatura 时的降级转换：保住标题、列表、链接、代码、表格。"""
+    import html as html_lib
+
+    text = re.sub(
+        r"(?is)<(script|style|noscript|svg|iframe|nav|footer|header|aside|form)\b.*?</\1>",
+        " ",
+        html,
+    )
+    text = re.sub(r"(?is)<!--.*?-->", " ", text)
+    text = re.sub(
+        r"(?is)<h([1-6])[^>]*>(.*?)</h\1>",
+        lambda m: "\n\n" + "#" * int(m.group(1)) + " " + _strip_tags(m.group(2)) + "\n",
+        text,
+    )
+    text = re.sub(
+        r"(?is)<li[^>]*>(.*?)</li>",
+        lambda m: "\n- " + _strip_tags(m.group(1)),
+        text,
+    )
+    text = re.sub(
+        r"(?is)<a[^>]+href=\"([^\"]+)\"[^>]*>(.*?)</a>",
+        lambda m: _strip_tags(m.group(2)) + f"({m.group(1)})",
+        text,
+    )
+    text = re.sub(
+        r"(?is)<(p|div|section|article|tr|br)\b[^>]*>", "\n", text
+    )
+    text = re.sub(r"(?is)<td[^>]*>", " | ", text)
+    text = re.sub(r"(?s)<[^>]+>", "", text)
+    text = html_lib.unescape(text)
+    text = re.sub(r"[ \t\u00a0]+", " ", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
+
+
+def _html_to_markdown(html: str) -> str:
+    """网页转 Markdown：优先 trafilatura 抽正文，失败再降级。"""
+    if not html or not html.strip():
+        return ""
+    try:
+        import trafilatura
+
+        md = trafilatura.extract(
+            html,
+            output_format="markdown",
+            include_links=True,
+            include_tables=True,
+            include_images=False,
+            favor_recall=True,
+        )
+        if md and len(md.strip()) > 60:
+            return md.strip()
+    except Exception as exc:
+        print(f"[抓取] trafilatura 不可用，用降级方案：{exc}")
+    return _fallback_markdown(html)
+
+
+def _bilibili_markdown(url: str) -> str:
+    """B 站页面靠风控挡爬虫，直接走官方接口拿标题和简介。"""
+    match = re.search(r"(BV[0-9A-Za-z]{10})", url)
+    if not match:
+        return ""
+    bvid = match.group(1)
+    try:
+        raw = _http_get(
+            f"https://api.bilibili.com/x/web-interface/view?bvid={bvid}",
+            referer="https://www.bilibili.com/",
+        )
+        payload = json.loads(raw)
+    except Exception as exc:
+        print(f"[抓取] B 站接口失败：{exc}")
+        return ""
+    if payload.get("code") != 0:
+        print(f"[抓取] B 站接口返回 {payload.get('code')}: {payload.get('message')}")
+        return ""
+
+    data = payload.get("data") or {}
+    owner = (data.get("owner") or {}).get("name", "未知")
+    duration = int(data.get("duration") or 0)
+    stat = data.get("stat") or {}
+    lines = [
+        f"# {data.get('title', '')}",
+        "",
+        f"UP主：{owner}　时长：{duration // 60}:{duration % 60:02d}　"
+        f"播放：{stat.get('view', 0)}　弹幕：{stat.get('danmaku', 0)}",
+        "",
+        "## 简介",
+        (data.get("desc") or "(无简介)").strip(),
+    ]
+    pages = data.get("pages") or []
+    if len(pages) > 1:
+        lines += ["", f"## 分P（共 {len(pages)} 个）"]
+        for index, page in enumerate(pages[:30], 1):
+            lines.append(f"{index}. {page.get('part', '')}")
+    return "\n".join(lines)
+
+
+def _github_markdown(url: str) -> str:
+    """GitHub 仓库首页直接取原始 README，比渲染后的 HTML 干净。"""
+    match = re.match(r"https?://github\.com/([^/]+)/([^/?#]+)/?$", url)
+    if not match:
+        return ""
+    owner, repo = match.group(1), match.group(2)
+    for name in ("README.md", "readme.md", "README.MD", "README.rst"):
+        try:
+            text = _http_get(
+                f"https://raw.githubusercontent.com/{owner}/{repo}/HEAD/{name}"
+            )
+            if text and "404: Not Found" not in text[:40]:
+                return f"# {owner}/{repo}\n\n{text}"
+        except Exception:
+            continue
+    return ""
+
+
+def _to_plain(markdown: str) -> str:
+    text = re.sub(r"(?m)^#{1,6}\s*", "", markdown)
+    text = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", text)
+    text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"[*_`>]+", "", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
+
+
+def _fetch_url(url: str, max_chars: int = 4000, mode: str = "markdown") -> str:
+    from urllib.error import HTTPError, URLError
 
     if not url.lower().startswith(("http://", "https://")):
         return "网址必须以 http:// 或 https:// 开头"
-    try:
-        request = Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with urlopen(request, timeout=25) as response:
-            raw = response.read(3_000_000)
-            charset = response.headers.get_content_charset() or "utf-8"
-    except Exception as exc:
-        return f"抓取失败：{exc}"
 
-    text = raw.decode(charset, errors="replace")
-    text = _re.sub(r"(?is)<(script|style|noscript).*?</\1>", " ", text)
-    text = _re.sub(r"(?s)<[^>]+>", " ", text)
-    text = _re.sub(r"&nbsp;?", " ", text)
-    text = _re.sub(r"\s+", " ", text).strip()
-    limit = max(500, min(20000, int(max_chars or 4000)))
+    text = ""
+    if "bilibili.com" in url or "b23.tv" in url:
+        text = _bilibili_markdown(url)
+    elif "github.com" in url:
+        text = _github_markdown(url)
+
     if not text:
-        return "页面没有可读文字（可能是纯前端渲染）。"
-    return text[:limit]
+        try:
+            body = _http_get(url, referer=url)
+        except HTTPError as exc:
+            if exc.code in (403, 412):
+                return (
+                    f"这个站点拒绝了抓取（HTTP {exc.code}，通常是反爬或需要登录）。\n"
+                    "可以换一个来源，或者让我用 web_search 找同内容的其他页面。"
+                )
+            return f"抓取失败：HTTP {exc.code} {exc.reason}"
+        except URLError as exc:
+            return f"抓不到这个地址：{exc.reason}"
+        except Exception as exc:
+            return f"抓取失败：{exc}"
+
+        stripped = body.lstrip()
+        if stripped.startswith("{") or stripped.startswith("["):
+            try:
+                text = json.dumps(json.loads(body), ensure_ascii=False, indent=1)
+            except json.JSONDecodeError:
+                text = body
+        else:
+            text = _html_to_markdown(body)
+
+    if mode == "text":
+        text = _to_plain(text)
+    if not text.strip():
+        return "页面没有可读正文（可能是纯前端渲染，或者需要登录）。"
+
+    limit = max(500, min(20000, int(max_chars or 4000)))
+    if len(text) > limit:
+        return text[:limit] + f"\n\n…（已截断，原文共 {len(text)} 字符）"
+    return text
 
 
 def _run_trae(prompt: str, workdir: str = "", timeout: int = 600) -> str:
@@ -1411,7 +1606,9 @@ def run_tool(
         if name == "send_screenshot":
             return _send_screenshot()
         if name == "fetch_url":
-            return _fetch_url(args["url"], args.get("max_chars", 4000))
+            return _fetch_url(
+                args["url"], args.get("max_chars", 4000), args.get("mode", "markdown")
+            )
         if name == "web_search":
             return _web_search(args["query"], args.get("count", 5))
         if name == "search_papers":
