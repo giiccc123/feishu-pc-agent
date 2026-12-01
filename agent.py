@@ -9,7 +9,12 @@ from openai import OpenAI
 import config
 from tools import IMAGE_PREFIX, TOOLS, run_tool
 
-client = OpenAI(api_key=config.DEEPSEEK_API_KEY, base_url=config.DEEPSEEK_BASE_URL)
+client = OpenAI(
+    api_key=config.DEEPSEEK_API_KEY,
+    base_url=config.DEEPSEEK_BASE_URL,
+    timeout=float(config.MODEL_TIMEOUT),
+    max_retries=0,  # 重试由 _ask_model 自己做，带日志和退避
+)
 
 SYSTEM_PROMPT = f"""你运行在用户自己的 Windows 电脑上。用户通过飞书手机端发消息，你要在他电脑上把事做完再回复。
 
@@ -144,6 +149,51 @@ def _is_context_error(exc: Exception) -> bool:
     return "context length" in text or "context_length" in text or "too many tokens" in text
 
 
+def _is_retryable(exc: Exception) -> bool:
+    """网络抖动、超时、限流、服务端 5xx 都可以重试。"""
+    name = exc.__class__.__name__.lower()
+    if "timeout" in name or "connection" in name:
+        return True
+    text = str(exc).lower()
+    return any(
+        key in text
+        for key in (
+            "timed out",
+            "timeout",
+            "connection",
+            "temporarily unavailable",
+            "rate limit",
+            "429",
+            "500",
+            "502",
+            "503",
+            "504",
+        )
+    )
+
+
+def _ask_model(messages: list[dict], attempts: int = 3):
+    """调用模型，失败自动重试，避免一次网络抖动就把整个任务废掉。"""
+    last: Optional[Exception] = None
+    for attempt in range(attempts):
+        try:
+            return client.chat.completions.create(
+                model=config.VISION_MODEL if _has_image(messages) else config.DEEPSEEK_MODEL,
+                messages=messages,
+                tools=TOOLS,
+                tool_choice="auto",
+                temperature=0.2,
+            )
+        except Exception as exc:
+            if _is_context_error(exc) or not _is_retryable(exc) or attempt == attempts - 1:
+                raise
+            last = exc
+            wait = 3 * (attempt + 1)
+            print(f"[重试] 模型调用失败（{exc.__class__.__name__}），{wait} 秒后重试")
+            time.sleep(wait)
+    raise last if last else RuntimeError("模型调用失败")
+
+
 def handle_message(
     chat_id: str,
     text: str,
@@ -176,19 +226,20 @@ def handle_message(
 
         _shrink_messages(messages)
         try:
-            response = client.chat.completions.create(
-                model=config.VISION_MODEL if _has_image(messages) else config.DEEPSEEK_MODEL,
-                messages=messages,
-                tools=TOOLS,
-                tool_choice="auto",
-                temperature=0.2,
-            )
+            response = _ask_model(messages)
         except Exception as exc:
             if _is_context_error(exc):
                 print(f"[中止] 上下文超限（约 {_estimate_chars(messages)} 字符）")
                 answer = (
                     "这次任务的对话历史太长，超出了模型能处理的上限，我停下了。\n"
                     "有几个办法：把任务拆成几步分别发；或者先发「/重置」清空上下文再重试。"
+                )
+                break
+            if _is_retryable(exc):
+                print(f"[中止] 模型接口连续失败：{exc}")
+                answer = (
+                    "模型接口连续几次超时/连不上，我先停下了（不是你的操作问题）。\n"
+                    "通常是网络波动或服务繁忙，过一会儿说「继续」我就接着做。"
                 )
                 break
             raise

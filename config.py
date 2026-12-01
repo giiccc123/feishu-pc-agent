@@ -55,6 +55,9 @@ if _raw_steps == 0:
 else:
     MAX_STEPS = max(300, _raw_steps)
 
+# 单次调用模型的最长等待秒数，超时会自动重试
+MODEL_TIMEOUT = int(os.getenv("MODEL_TIMEOUT", "180"))
+
 # 单次任务最长运行时间（秒），防止原地空转一直烧 token
 MAX_RUN_SECONDS = int(os.getenv("MAX_RUN_SECONDS", "3600"))
 COMMAND_TIMEOUT = int(os.getenv("COMMAND_TIMEOUT", "120"))
