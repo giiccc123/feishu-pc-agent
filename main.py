@@ -24,7 +24,7 @@ from lark_oapi.api.im.v1 import (
 )
 
 import config
-from agent import handle_message, reset_history
+from agent import handle_message, reset_history, set_parallel_asker
 from macro import Recorder, list_macros, replay
 from scheduler import Scheduler
 from mcp_bridge import McpManager
@@ -466,6 +466,32 @@ def _ask_approval(chat_id: str, message_id: str):
     return approve
 
 
+def _ask_parallel(chat_id: str, message_id: str, count: int) -> bool:
+    """问用户要不要开并行。复用危险命令那套待确认槽位。"""
+    entry = {"event": threading.Event(), "allowed": False}
+    with _pending_lock:
+        if chat_id in _pending:
+            return False
+        _pending[chat_id] = entry
+
+    _reply(
+        message_id,
+        f"这个任务我建议拆成 **{count} 个子任务**并行处理。\n\n"
+        f"并行会多花约 {count} 倍 token，换来更快出结果；"
+        f"子代理只负责查资料，动手操作还是我自己来。\n\n"
+        f"回复 1 允许并行，回复 2 我自己按顺序做完（{config.APPROVAL_TIMEOUT} 秒内有效）",
+    )
+
+    finished = entry["event"].wait(config.APPROVAL_TIMEOUT)
+    with _pending_lock:
+        _pending.pop(chat_id, None)
+
+    if not finished:
+        _reply(message_id, "没等到答复，我按顺序自己做了。")
+        return False
+    return bool(entry["allowed"])
+
+
 def _run_task(chat_id: str, message_id: str, text: str) -> None:
     approve = _ask_approval(chat_id, message_id)
     print(f"[执行] {text[:50]}")
@@ -477,6 +503,7 @@ def _run_task(chat_id: str, message_id: str, text: str) -> None:
         _task_lock.acquire()
     try:
         set_file_sender(lambda path: _upload_file(chat_id, path))
+        set_parallel_asker(lambda count: _ask_parallel(chat_id, message_id, count))
         try:
             answer = handle_message(
                 chat_id, text, approve, takeover=chat_id in _takeover
@@ -486,6 +513,7 @@ def _run_task(chat_id: str, message_id: str, text: str) -> None:
             answer = f"执行出错：{exc}"
         finally:
             set_file_sender(None)
+            set_parallel_asker(None)
     finally:
         _task_lock.release()
     print(f"[回复] {answer[:80]}")

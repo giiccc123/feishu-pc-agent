@@ -58,8 +58,14 @@ else:
 # 单次调用模型的最长等待秒数，超时会自动重试
 MODEL_TIMEOUT = int(os.getenv("MODEL_TIMEOUT", "180"))
 
-# 设为 1 表示调模型时无视系统代理（HTTP_PROXY 等），走直连
+# 设为 1 表示调模型时强制直连，不看系统代理
 LLM_NO_PROXY = os.getenv("LLM_NO_PROXY", "").strip().lower() in ("1", "true", "yes", "on")
+
+# 并行子代理：默认上限 3 个，每个最多 16 步、5 分钟。
+# 只有用户明确同意才会真的并行，平时仍然是一个 Agent 从头做到尾。
+PARALLEL_MAX_AGENTS = int(os.getenv("PARALLEL_MAX_AGENTS", "3"))
+PARALLEL_MAX_STEPS = int(os.getenv("PARALLEL_MAX_STEPS", "16"))
+PARALLEL_TIMEOUT = int(os.getenv("PARALLEL_TIMEOUT", "300"))
 
 # 单次任务最长运行时间（秒），防止原地空转一直烧 token
 MAX_RUN_SECONDS = int(os.getenv("MAX_RUN_SECONDS", "3600"))

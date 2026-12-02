@@ -3,6 +3,7 @@ import hashlib
 import os
 import time
 from collections import defaultdict, deque
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Optional
 
 from openai import OpenAI
@@ -117,6 +118,7 @@ SYSTEM_PROMPT = f"""你运行在用户自己的 Windows 电脑上。用户通过
 - 用户说某个文件或文件夹存在、但你在当前目录没看到时，先用 find_files 按名字搜一遍再下结论。直接回「没找到」「我看不到」是最容易让用户恼火的一种错误。
 - 这台电脑可能开着代理（走国外线路）也可能没开（国内直连）。要访问境外站点、或者搜索结果是空的，先调 check_network 看清楚，再决定下一步。
 - 没开代理时，Google、YouTube 这些境外站点大概率打不开。这时不要反复硬试，直接告诉用户「这个要开代理」，让他自己开。
+- 默认所有事你自己按顺序做完，不要动不动就拆任务。只有当任务确实大到一个人做不完（要同时查很多互不相关的方向、或要逐条处理大量文件/视频）时，才用 run_parallel 拆成几个子任务——系统会先问用户同不同意，用户拒绝你就老老实实自己按顺序做。
 - 打开游戏或游戏启动器时，open_app 一定要带 elevated=true，否则会弹 UAC 挡住后续操作。
 - 没有截图确认之前，不要说"没有弹 UAC"或"已经打开成功"，只能说"已尝试启动，需要截图确认"。
 - 命令失败就换个方式，或者用一两句话说明原因，不要把原始堆栈整段复制给用户。
@@ -275,7 +277,7 @@ def _is_retryable(exc: Exception) -> bool:
     )
 
 
-def _ask_model(messages: list[dict], attempts: int = 3):
+def _ask_model(messages: list[dict], attempts: int = 3, tools: Optional[list] = None):
     """调用模型，失败就在「直连 / 代理」之间换一条再试。
 
     两条线路每轮都重新判断，用户中途开关代理，下一次调用就能跟上，不用重启。
@@ -291,7 +293,7 @@ def _ask_model(messages: list[dict], attempts: int = 3):
             response = _client(route).chat.completions.create(
                 model=config.VISION_MODEL if _has_image(messages) else config.DEEPSEEK_MODEL,
                 messages=messages,
-                tools=all_tools(),
+                tools=tools if tools is not None else all_tools(),
                 tool_choice="auto",
                 temperature=0.2,
             )
@@ -321,6 +323,139 @@ def _ask_model(messages: list[dict], attempts: int = 3):
             print(f"[重试] 模型调用失败（{detail[:200]}），{wait} 秒后重试")
             time.sleep(wait)
     raise last if last else RuntimeError("模型调用失败")
+
+
+# ---------- 并行子代理 ----------
+
+# 子代理只能“查”和“算”，绝不能碰鼠标键盘和任意命令：
+# 几个子代理同时操作鼠标，结果一定是乱的。
+_SUB_TOOL_NAMES = {
+    "web_search",
+    "fetch_url",
+    "read_file",
+    "list_files",
+    "find_files",
+    "find_app",
+    "search_papers",
+    "check_network",
+    "read_script",
+    "download_images",
+    "view_image",
+}
+
+_SUB_PROMPT = """你是一个执行子任务的子代理，和主代理并行工作。
+
+规则：
+- 你只能查资料、读文件、抓网页、分析视频，不能操作鼠标键盘。
+- 不需要寒暄，不要复述任务，直接给结论。
+- 结论控制在 300 字以内，列要点，带上关键数据和链接。
+- 查不到就直说查不到，不要编。"""
+
+_parallel_asker: Optional[Callable[[int], bool]] = None
+
+
+def set_parallel_asker(fn: Optional[Callable[[int], bool]]) -> None:
+    """由 main 注入：问用户要不要并行，返回是否允许。"""
+    global _parallel_asker
+    _parallel_asker = fn
+
+
+def _sub_tools() -> list:
+    return [
+        tool
+        for tool in all_tools()
+        if tool["function"]["name"] in _SUB_TOOL_NAMES
+        or tool["function"]["name"].startswith("mcp__")
+    ]
+
+
+def _run_subagent(task: str) -> str:
+    messages: list[dict] = [
+        {"role": "system", "content": _SUB_PROMPT},
+        {"role": "user", "content": task},
+    ]
+    deadline = time.time() + config.PARALLEL_TIMEOUT
+    tools = _sub_tools()
+
+    for _ in range(config.PARALLEL_MAX_STEPS):
+        if time.time() > deadline:
+            return "（超时，没做完）"
+        try:
+            response = _ask_model(messages, tools=tools)
+        except Exception as exc:
+            return f"（子任务失败：{exc}）"
+
+        message = response.choices[0].message
+        if not message.tool_calls:
+            return (message.content or "").strip() or "（没有结论）"
+
+        messages.append(
+            {
+                "role": "assistant",
+                "content": message.content or "",
+                "tool_calls": [call.model_dump() for call in message.tool_calls],
+            }
+        )
+        allowed = {tool["function"]["name"] for tool in tools}
+        for call in message.tool_calls:
+            # 白名单只是「提供了哪些工具」，模型仍可能凭记忆编出别的名字，
+            # 所以执行前再拦一道，绝不让子代理碰到鼠标和任意命令。
+            if call.function.name not in allowed:
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call.id,
+                        "content": f"子代理不允许使用 {call.function.name}，换个查资料的工具。",
+                    }
+                )
+                continue
+            result = run_tool(call.function.name, call.function.arguments, None, False)
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": call.id,
+                    "content": result[:2000],
+                }
+            )
+    return "（步数用完了，没得出完整结论）"
+
+
+def run_parallel_tasks(tasks: list[str]) -> str:
+    """并行跑多个子任务。必须先征得用户同意，默认不启用。"""
+    tasks = [str(item).strip() for item in tasks if str(item).strip()]
+    if len(tasks) < 2:
+        return "并行至少要 2 个子任务。只有一件事就自己按顺序做，不需要并行。"
+
+    limit = max(2, config.PARALLEL_MAX_AGENTS)
+    if len(tasks) > limit:
+        tasks = tasks[:limit]
+
+    if _parallel_asker is None:
+        return "并行功能没启用（缺少审批回调），请你自己按顺序完成。"
+
+    if not _parallel_asker(len(tasks)):
+        return "用户没同意并行。请你自己按顺序一件一件做完，不要再提并行。"
+
+    print(f"[并行] 启动 {len(tasks)} 个子代理")
+    results = ["（没有返回）"] * len(tasks)
+
+    def work(index: int, task: str) -> None:
+        started = time.time()
+        results[index] = _run_subagent(task)
+        print(f"[并行] 子任务 {index + 1} 完成，用时 {int(time.time() - started)}s")
+
+    with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
+        futures = [pool.submit(work, i, task) for i, task in enumerate(tasks)]
+        for future in futures:
+            try:
+                future.result(timeout=config.PARALLEL_TIMEOUT + 60)
+            except Exception as exc:
+                print(f"[并行] 子任务超时或异常：{exc}")
+
+    blocks = []
+    for index, (task, result) in enumerate(zip(tasks, results), 1):
+        blocks.append(f"### 子任务 {index}\n任务：{task}\n结果：{result}")
+    return "并行结果：\n\n" + "\n\n".join(blocks)
 
 
 def handle_message(

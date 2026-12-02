@@ -106,6 +106,28 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "run_parallel",
+            "description": "把一件大任务拆成几个互不依赖的子任务，同时交给多个子代理去查。只有单个流程确实做不完时才用（比如要同时调研五六个互不相关的方向、或要逐条分析大量文件）。子代理只能查资料、读文件、看视频，不能操作鼠标。调用后系统会先问用户是否允许，用户拒绝就自己按顺序做。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "tasks": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "子任务列表，每条独立完整、互不依赖，写清楚要什么结论",
+                    },
+                    "why": {
+                        "type": "string",
+                        "description": "一句话说明为什么要并行，会展示给用户看",
+                    },
+                },
+                "required": ["tasks"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "list_files",
             "description": "列出某个文件夹里的文件和子目录。可以传相对工作目录的路径，也可以传允许目录内的绝对路径。",
             "parameters": {
@@ -1980,6 +2002,10 @@ def run_tool(
         return "还没开启接管模式。请先让用户发送 /接管，再操作鼠标键盘。"
 
     try:
+        if name == "run_parallel":
+            from agent import run_parallel_tasks
+
+            return run_parallel_tasks(args.get("tasks") or [])
         if name == "check_network":
             import network
 
