@@ -279,8 +279,61 @@ def _fetch_online(url: str, workdir: Path) -> tuple[Path | None, str, list[dict]
     return videos[0], title, items, source
 
 
+def _has_audio(video: Path) -> bool:
+    """视频里到底有没有音轨。没有音轨还去跑识别，只会得到一句莫名其妙的失败。"""
+    if not _ffprobe():
+        return True  # 没有 ffprobe 就不在这里拦，交给后面的步骤报错
+    result = _run(
+        [
+            _ffprobe(), "-v", "error", "-select_streams", "a",
+            "-show_entries", "stream=index", "-of", "csv=p=0", str(video),
+        ],
+        timeout=60,
+    )
+    return bool((result.stdout or "").strip())
+
+
+def _extract_audio(video: Path, workdir: Path) -> Path | None:
+    """单独抽一条 16k 单声道音轨，识别更快也更稳。"""
+    if not _ffmpeg():
+        return None
+    target = workdir / "audio.wav"
+    result = _run(
+        [
+            _ffmpeg(), "-hide_banner", "-loglevel", "error", "-y",
+            "-i", str(video), "-vn", "-ac", "1", "-ar", "16000", str(target),
+        ],
+        timeout=1800,
+    )
+    return target if result.returncode == 0 and target.exists() else None
+
+
+def _run_asr(source: Path, model_size: str) -> tuple[list[dict], str]:
+    from faster_whisper import WhisperModel
+
+    model = WhisperModel(model_size, device="auto", compute_type="int8")
+    segments, info = model.transcribe(
+        str(source), vad_filter=True, beam_size=1, language=None
+    )
+    items = [
+        {"start": float(s.start), "end": float(s.end), "text": s.text.strip()}
+        for s in segments
+        if s.text.strip()
+    ]
+    lang = getattr(info, "language", "") or ""
+    return items, f"本地语音识别（whisper-{model_size}，语言 {lang or '未知'}）"
+
+
 def _transcribe(video: Path, workdir: Path) -> tuple[list[dict], str]:
     """没有字幕时的兜底：本地 ASR。"""
+    if not _has_audio(video):
+        return [], (
+            "这个视频里没有音轨，所以听不到说话。\n"
+            "常见原因：下载时缺少 FFmpeg，只取到了画面、没合进声音。\n"
+            "处理办法：确认 FFmpeg 已装好并重启程序后重试；"
+            "或者让用户提供字幕文件（srt/vtt），那样不用识别。"
+        )
+
     try:
         import faster_whisper  # noqa: F401
     except Exception:
@@ -295,22 +348,28 @@ def _transcribe(video: Path, workdir: Path) -> tuple[list[dict], str]:
 
     os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
     model_size = os.getenv("VIDEO_ASR_MODEL", "small")
-    try:
-        from faster_whisper import WhisperModel
+    source = _extract_audio(video, workdir) or video
 
-        model = WhisperModel(model_size, device="auto", compute_type="int8")
-        segments, info = model.transcribe(
-            str(video), vad_filter=True, beam_size=1, language=None
+    try:
+        items, note = _run_asr(source, model_size)
+    except Exception as first:
+        # 大模型下载不下来时退回 tiny（约 75MB），成功率更高
+        if model_size != "tiny":
+            try:
+                items, note = _run_asr(source, "tiny")
+                return items, note + "（原定模型不可用，已退回 tiny，准确率略低）"
+            except Exception:
+                pass
+        return [], (
+            f"语音识别失败：{type(first).__name__}: {str(first)[:160]}\n"
+            "常见原因：模型要从 hf-mirror.com 下载，被网络挡住了；或者 CPU 不支持加速指令集。\n"
+            "处理办法：开代理后重试；或让用户直接提供字幕文件；"
+            "也可以先只做画面分析（不用语音）。"
         )
-        items = [
-            {"start": float(s.start), "end": float(s.end), "text": s.text.strip()}
-            for s in segments
-            if s.text.strip()
-        ]
-        lang = getattr(info, "language", "") or ""
-        return items, f"本地语音识别（whisper-{model_size}，语言 {lang or '未知'}）"
-    except Exception as exc:
-        return [], f"语音识别失败：{type(exc).__name__}: {exc}"
+
+    if not items:
+        return [], "识别跑完了但没有人声（可能是纯音乐、环境音，或说话太轻）"
+    return items, note
 
 
 # ---------------------------------------------------------------- 建索引
