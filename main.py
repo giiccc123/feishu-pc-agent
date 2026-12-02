@@ -962,9 +962,20 @@ def _handle_event(data: P2ImMessageReceiveV1) -> None:
     if _handle_pending(event.message.chat_id, message.message_id, text):
         return
 
-    if text in RESET_WORDS:
+    if text in RESET_WORDS or text in {"/新话题"}:
         reset_history(event.message.chat_id)
-        _reply(message.message_id, "上下文已清空。")
+        _reply(message.message_id, "上下文和会话摘要都清空了，可以重新开一个话题。")
+        return
+
+    if text in {"/摘要", "/记忆"}:
+        from agent import summary_points
+
+        points = summary_points(event.message.chat_id)
+        if not points:
+            _reply(message.message_id, "还没有压缩过摘要。聊够 10 轮以上才会自动压缩。")
+            return
+        body = "\n".join(f"- {item}" for item in points[-12:])
+        _reply(message.message_id, f"**更早的对话压成了这些要点**\n\n{body}")
         return
 
     if text.startswith("/录制") or text.startswith("/录"):

@@ -1,9 +1,11 @@
 import threading
 import hashlib
+import json
 import os
 import time
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 from openai import OpenAI
@@ -168,11 +170,163 @@ SYSTEM_PROMPT = f"""你运行在用户自己的 Windows 电脑上。用户通过
 - 如果截图全黑或完全看不到桌面，多半是被 UAC 安全桌面挡住了（表现为电脑上有个“是否允许此应用对你的设备进行更改”的窗口）。这时直接告诉用户“请手动点一下「是」”，不要反复截图重试。
 - 涉及游戏自动化时，提醒一次“可能违反游戏用户协议，有封号风险”，然后按用户意愿执行。"""
 
-_history: dict[str, deque] = defaultdict(lambda: deque(maxlen=config.MAX_HISTORY))
+_history: dict[str, deque] = defaultdict(
+    # 上限要比压缩阈值高出一些：压缩失败时还有缓冲，
+    # 不能让 deque 先把旧消息悄悄截断，那样永远压不进摘要
+    lambda: deque(maxlen=config.KEEP_MESSAGES + config.COMPRESS_SLACK + 24)
+)
 _history_lock = threading.Lock()
+
+HISTORY_DIR = Path(__file__).with_name("会话")
+
+
+def _chat_file(chat_id: str, prefix: str) -> Path:
+    safe = "".join(ch for ch in chat_id if ch.isalnum() or ch in "-_")[:60] or "default"
+    return HISTORY_DIR / f"{prefix}_{safe}.json"
+
+
+def _load_history(chat_id: str) -> None:
+    """从磁盘把上次的对话捞回来，重启和更新后都能接着聊。"""
+    if chat_id in _history:
+        return
+    path = _chat_file(chat_id, "当前")
+    if not path.exists():
+        return
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return
+    turns = data.get("turns") or []
+    if not isinstance(turns, list):
+        return
+    with _history_lock:
+        bucket = _history[chat_id]
+        limit = bucket.maxlen or len(turns)
+        for message in turns[-limit:]:
+            if isinstance(message, dict) and message.get("role") in ("user", "assistant"):
+                bucket.append(message)
+
+
+def _persist_history(chat_id: str) -> None:
+    try:
+        with _history_lock:
+            turns = list(_history[chat_id])
+        HISTORY_DIR.mkdir(parents=True, exist_ok=True)
+        path = _chat_file(chat_id, "当前")
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(
+            json.dumps({"chat_id": chat_id, "turns": turns}, ensure_ascii=False, indent=1),
+            encoding="utf-8",
+        )
+        tmp.replace(path)
+    except Exception:
+        pass
+
+
+def summary_points(chat_id: str) -> list[str]:
+    path = _chat_file(chat_id, "摘要")
+    if not path.exists():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return [str(item) for item in (data.get("points") or []) if str(item).strip()]
+    except Exception:
+        return []
+
+
+def _save_summary(chat_id: str, points: list[str]) -> None:
+    try:
+        HISTORY_DIR.mkdir(parents=True, exist_ok=True)
+        path = _chat_file(chat_id, "摘要")
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(
+            json.dumps({"points": points[-18:]}, ensure_ascii=False, indent=1),
+            encoding="utf-8",
+        )
+        tmp.replace(path)
+    except Exception:
+        pass
+
+
+def _summarize(text: str) -> list[str]:
+    """把一段对话压成要点。失败就返回空，宁可先不压，也不能丢消息。"""
+    if not text.strip():
+        return []
+    prompt = (
+        "把下面这段对话压成要点，供以后回忆使用。规则：\n"
+        "1. 只保留：用户的要求和偏好、做出的决定和结论、未完成的事、关键数字和路径\n"
+        "2. 丢掉寒暄、客套、重复内容\n"
+        "3. 每条不超过 25 个字，最多 6 条，一行一条，以「- 」开头\n"
+        "4. 不要解释，不要标题\n\n"
+        + text[:6000]
+    )
+    try:
+        response = _client("direct").chat.completions.create(
+            model=config.DEEPSEEK_MODEL,
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.2,
+            max_tokens=400,
+        )
+        content = (response.choices[0].message.content or "").strip()
+    except Exception as exc:
+        print(f"[会话] 压缩失败，先不压：{type(exc).__name__}")
+        return []
+    points = []
+    for line in content.splitlines():
+        line = line.strip().lstrip("-·•").strip()
+        if line:
+            points.append(line[:60])
+    return points[:6]
+
+
+def _maybe_compress(chat_id: str) -> None:
+    """历史攒多了，把最早的一段压成要点，原文丢掉。"""
+    with _history_lock:
+        turns = list(_history[chat_id])
+    if len(turns) <= config.KEEP_MESSAGES + config.COMPRESS_SLACK - 2:
+        return
+
+    drop_count = len(turns) - config.KEEP_MESSAGES
+    if drop_count < 4:
+        return
+    dropped = turns[:drop_count]
+    text = "\n".join(
+        f"{'用户' if m.get('role') == 'user' else '助手'}：{str(m.get('content'))[:600]}"
+        for m in dropped
+        if m.get("role") in ("user", "assistant")
+    )
+    points = _summarize(text)
+    if not points:
+        return  # 压缩失败就不动，下轮再试
+    if not _history.get(chat_id):
+        return  # 期间用户发了 /新话题，别再把摘要写回去
+
+    merged = summary_points(chat_id) + points
+    if len(merged) > 14:
+        condensed = _summarize("\n".join(f"- {item}" for item in merged))
+        merged = condensed or merged[-14:]
+    _save_summary(chat_id, merged)
+
+    with _history_lock:
+        bucket = _history[chat_id]
+        keep = list(bucket)[drop_count:]
+        bucket.clear()
+        for message in keep:
+            bucket.append(message)
+    _persist_history(chat_id)
+    print(f"[会话] 已把最早 {drop_count} 条压成 {len(points)} 条要点")
+
+
+def _summary_block(chat_id: str) -> str:
+    points = summary_points(chat_id)
+    if not points:
+        return ""
+    lines = "\n".join(f"- {item}" for item in points[-12:])
+    return f"\n\n【本次对话更早的部分（已压缩）】\n{lines}"
 
 
 def _build_messages(chat_id: str, text: str, takeover: bool) -> list[dict]:
+    _load_history(chat_id)
     with _history_lock:
         past = list(_history[chat_id])
     state = (
@@ -187,6 +341,7 @@ def _build_messages(chat_id: str, text: str, takeover: bool) -> list[dict]:
         system += memory.prompt_block()
     except Exception:
         pass
+    system += _summary_block(chat_id)
     return [{"role": "system", "content": system}, *past, {"role": "user", "content": text}]
 
 
@@ -194,11 +349,41 @@ def _save_turn(chat_id: str, user_text: str, answer: str) -> None:
     with _history_lock:
         _history[chat_id].append({"role": "user", "content": user_text})
         _history[chat_id].append({"role": "assistant", "content": answer})
+    _persist_history(chat_id)
+    _start_compress(chat_id)
+
+
+_compressing: set[str] = set()
+_compress_lock = threading.Lock()
+
+
+def _start_compress(chat_id: str) -> None:
+    """压缩要额外调一次模型，别让用户等，丢到后台做。"""
+    with _compress_lock:
+        if chat_id in _compressing:
+            return
+        _compressing.add(chat_id)
+
+    def worker() -> None:
+        try:
+            _maybe_compress(chat_id)
+        except Exception as exc:
+            print(f"[会话] 压缩出错：{type(exc).__name__}")
+        finally:
+            with _compress_lock:
+                _compressing.discard(chat_id)
+
+    threading.Thread(target=worker, daemon=True).start()
 
 
 def reset_history(chat_id: str) -> None:
     with _history_lock:
         _history.pop(chat_id, None)
+    for prefix in ("当前", "摘要"):
+        try:
+            _chat_file(chat_id, prefix).unlink()
+        except Exception:
+            pass
 
 
 def _has_image(messages: list[dict]) -> bool:

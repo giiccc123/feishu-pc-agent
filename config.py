@@ -83,7 +83,9 @@ MAX_OUTPUT = 4000
 
 # 自建 SearXNG 地址，填了就用它当主力搜索源，聚合十几个引擎
 SEARXNG_URL = os.getenv("SEARXNG_URL", "").strip().rstrip("/")
-MAX_HISTORY = 12
+# 会话历史：保留最近多少条消息原文（20 条 = 10 轮），再多就压成要点
+KEEP_MESSAGES = int(os.getenv("KEEP_MESSAGES", "20"))
+COMPRESS_SLACK = int(os.getenv("COMPRESS_SLACK", "8"))
 
 
 def validate() -> None:
