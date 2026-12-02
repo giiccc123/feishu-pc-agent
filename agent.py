@@ -211,7 +211,7 @@ def _shrink_messages(messages: list[dict]) -> None:
         for index, message in enumerate(messages)
         if isinstance(message.get("content"), list)
     ]
-    for index in image_positions[:-6]:
+    for index in image_positions[:-2]:
         messages[index] = {"role": "user", "content": "（较早的屏幕截图已省略，需要时重新截图）"}
 
     tool_positions = [
@@ -289,6 +289,14 @@ def _ask_model(messages: list[dict], attempts: int = 3, tools: Optional[list] = 
     last: Optional[Exception] = None
     routes = _routes()
     index = 0
+    attached = sum(
+        1
+        for message in messages
+        if isinstance(message.get("content"), list)
+        and any(isinstance(part, dict) and part.get("type") == "image_url" for part in message["content"])
+    )
+    if attached:
+        print(f"[图片] 本次请求附带 {attached} 张截图")
     for attempt in range(attempts):
         route = routes[index]
         try:

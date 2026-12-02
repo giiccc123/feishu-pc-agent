@@ -39,6 +39,14 @@ SCREENSHOT_MAX_SIDE = int(os.getenv("SCREENSHOT_MAX_SIDE", "1280"))
 # 截图哪个屏幕：focus=当前前台窗口所在屏（推荐）、primary=主屏、all=所有屏拼接
 SCREENSHOT_MONITOR = os.getenv("SCREENSHOT_MONITOR", "focus").strip().lower()
 
+# 前台窗口明显小于屏幕时只截窗口，省像素也更聚焦。设 0 关掉
+SCREENSHOT_CROP_WINDOW = os.getenv("SCREENSHOT_CROP_WINDOW", "1").strip().lower() not in (
+    "0",
+    "false",
+    "no",
+    "off",
+)
+
 # 名字里包含这些关键字的程序，一律用计划任务静默提权启动（避免 UAC）
 ELEVATED_APPS = [
     k.strip().lower()

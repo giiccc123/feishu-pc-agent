@@ -933,6 +933,8 @@ def _pyautogui():
 
 # 最近一次截图的原点与缩放比，用于把模型给的坐标换算回真实屏幕坐标
 _CAPTURE = {"origin": (0, 0), "scale": 1.0}
+_LAST_SENT = ""  # 上一张发给模型的图片指纹，用来避免重复上传
+_SAME_STREAK = 0
 _LAST_SHOT = Path(tempfile.gettempdir()) / "fpa_last_screen.png"
 
 
@@ -975,6 +977,31 @@ def _grab_screen():
     return ImageGrab.grab(), (0, 0)
 
 
+def _encode_best(image) -> str:
+    """两种编码各试一次，取体积更小的那个。
+
+    界面截图色块多 → 调色板 PNG 又小又清晰；
+    游戏画面有渐变和照片 → JPEG 更小，还不会出现色带。
+    """
+    from PIL import Image
+
+    rgb = image.convert("RGB")
+
+    png_buffer = io.BytesIO()
+    rgb.quantize(colors=128, method=Image.MEDIANCUT).save(
+        png_buffer, format="PNG", optimize=True
+    )
+    png_data = png_buffer.getvalue()
+
+    jpg_buffer = io.BytesIO()
+    rgb.save(jpg_buffer, format="JPEG", quality=85)
+    jpg_data = jpg_buffer.getvalue()
+
+    if len(png_data) <= len(jpg_data):
+        return f"data:image/png;base64,{base64.b64encode(png_data).decode()}"
+    return f"data:image/jpeg;base64,{base64.b64encode(jpg_data).decode()}"
+
+
 def _encode_png(image, colors: int = 128) -> str:
     """PNG + 调色板量化：字边缘无损，体积比原 PNG 小一大半。"""
     from PIL import Image
@@ -986,9 +1013,16 @@ def _encode_png(image, colors: int = 128) -> str:
 
 
 def _screenshot() -> str:
+    """截屏并交给模型。
+
+    两个省钱的细节：
+    1. 前台窗口明显小于屏幕时，只截窗口（像素少一半以上，还更聚焦）
+    2. 画面和上一张一模一样时不再重复上传图片，只回一句提示
+    """
     from PIL import Image, ImageStat
 
     image, origin = _grab_screen()
+    image = _crop_to_window(image, origin)
 
     real_width = image.width
     limit = config.SCREENSHOT_MAX_SIDE
@@ -1015,7 +1049,58 @@ def _screenshot() -> str:
         image.save(_LAST_SHOT, format="PNG")
     except Exception:
         pass
-    return f"{IMAGE_PREFIX}data:image/png;base64,{_encode_png(image)}"
+
+    payload = _encode_best(image)
+    digest = hashlib.md5(payload.encode()).hexdigest()
+    global _LAST_SENT, _SAME_STREAK
+    if digest == _LAST_SENT:
+        _SAME_STREAK += 1
+        if _SAME_STREAK >= 5:
+            return (
+                f"画面连续 {_SAME_STREAK} 次完全没有变化，图就不再重复发给你了。"
+                "说明之前的操作没有生效，别再点同样位置，换个思路或者问用户。"
+            )
+        return (
+            f"画面和上一张截图完全相同（第 {_SAME_STREAK} 次），图片没有重复上传。"
+            "可以据此判断上一个操作没起作用。"
+        )
+    _LAST_SENT, _SAME_STREAK = digest, 0
+    return f"{IMAGE_PREFIX}{payload}"
+
+
+def _crop_to_window(image, origin):
+    """前台窗口明显小于整块屏幕时，裁到窗口范围，省一大截像素。"""
+    if not config.SCREENSHOT_CROP_WINDOW or config.SCREENSHOT_MONITOR != "focus":
+        return image
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        rect = wintypes.RECT()
+        user32 = ctypes.windll.user32
+        if not user32.GetWindowRect(user32.GetForegroundWindow(), ctypes.byref(rect)):
+            return image
+
+        left, top = rect.left, rect.top
+        width = rect.right - rect.left
+        height = rect.bottom - rect.top
+        if width < 400 or height < 300:
+            return image
+        if width * height > image.width * image.height * 0.75:
+            return image  # 接近全屏就没必要裁
+
+        margin = 24
+        box = (
+            max(0, left - origin[0] - margin),
+            max(0, top - origin[1] - margin),
+            min(image.width, left - origin[0] + width + margin),
+            min(image.height, top - origin[1] + height + margin),
+        )
+        cropped = image.crop(box)
+        _CAPTURE["origin"] = (origin[0] + box[0], origin[1] + box[1])
+        return cropped
+    except Exception:
+        return image
 
 
 def _zoom(x: int, y: int, w: int, h: int, scale: float = 2.0) -> str:
@@ -1046,7 +1131,11 @@ def _zoom(x: int, y: int, w: int, h: int, scale: float = 2.0) -> str:
         return "这块区域太小了，给大一点的宽高再试，或者直接重新截图。"
 
     factor = min(4.0, max(1.0, float(scale or 2.0)))
-    if factor > 1:
+    # 放大后长边控制在 900 左右：既能看清字，又不会比整屏截图还贵
+    budget = 900
+    if max(crop.size) * factor > budget:
+        factor = max(1.0, min(factor, budget / max(crop.size)))
+    if factor > 1.01:
         crop = crop.resize(
             (int(crop.width * factor), int(crop.height * factor)), Image.LANCZOS
         )
@@ -1604,12 +1693,10 @@ def _view_image(path: str) -> str:
                 image = image.resize(
                     (int(image.width * ratio), int(image.height * ratio)), Image.LANCZOS
                 )
-            buffer = io.BytesIO()
-            image.save(buffer, format="JPEG", quality=60)
+            payload = _encode_best(image)
     except Exception as exc:
         return f"打不开这张图：{exc}"
-    encoded = base64.b64encode(buffer.getvalue()).decode()
-    return f"{IMAGE_PREFIX}data:image/jpeg;base64,{encoded}"
+    return f"{IMAGE_PREFIX}{payload}"
 
 
 def _download_images(query: str, count: int = 3) -> str:
