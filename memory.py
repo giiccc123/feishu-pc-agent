@@ -21,10 +21,11 @@ FACT_FILE = MEM_DIR / "事实.json"
 MAX_EVENTS = 400          # 文件里最多留这么多条
 KEEP_AFTER_TRIM = 250     # 超过上限后保留最近这么多条
 MAX_FACTS = 200           # 事实条目上限
-PROMPT_EVENTS = 6         # 注入提示词的事件条数
-PROMPT_FACTS = 10         # 注入提示词的事实条数
+PROMPT_EVENTS = 5         # 注入提示词的事件条数
+PROMPT_FACTS = 8         # 注入提示词的事实条数
 
-_LOCK = threading.Lock()
+# 用可重入锁：apply_seed 持锁期间会调用 add_event，普通 Lock 会自锁死
+_LOCK = threading.RLock()
 
 # 写进记忆前先抹掉这些，避免密钥、Cookie 落盘
 _SECRETS = [
@@ -75,10 +76,10 @@ def read_events(limit: int = 50) -> list[dict]:
     return items[-limit:]
 
 
-def add_event(kind: str, **fields) -> None:
+def add_event(kind: str, when: str = "", **fields) -> None:
     with _LOCK:
         _ensure_dir()
-        record = {"t": _now(), "type": kind}
+        record = {"t": when or _now(), "type": kind}
         for key, value in fields.items():
             if value is None or value == "":
                 continue
@@ -217,6 +218,75 @@ def _event_line(event: dict) -> str:
     return f"{when} {kind}"
 
 
+SEED_FILE = ROOT / "预置记忆.json"
+SEED_MARK = MEM_DIR / ".seed_version"
+
+
+def apply_seed(path: Path = None) -> int:
+    """把随程序附带的「预置记忆」合并进来。
+
+    只增不改：同名事实只在预置的更新时才覆盖，事件按时间去重。
+    这样用户自己的记忆不会被安装包冲掉。
+    """
+    source = Path(path) if path else SEED_FILE
+    if not source.exists():
+        return 0
+    try:
+        data = json.loads(source.read_text(encoding="utf-8"))
+    except Exception:
+        return 0
+
+    try:
+        version = int(data.get("seed_version") or 1)
+    except Exception:
+        version = 1
+
+    try:
+        applied = int(SEED_MARK.read_text(encoding="utf-8").strip() or 0)
+    except Exception:
+        applied = 0
+    if applied >= version:
+        return 0
+
+    added = 0
+    with _LOCK:
+        facts = load_facts()
+        for key, item in (data.get("facts") or {}).items():
+            value = (item or {}).get("v", "")
+            if not key or not value:
+                continue
+            if key in facts:
+                continue  # 用户已经有的，一律不覆盖
+            facts[key] = {"v": _scrub(value)[:300], "t": (item or {}).get("t", _now())}
+            added += 1
+        try:
+            _write_json(FACT_FILE, facts)
+        except Exception:
+            pass
+
+        existing = {
+            (event.get("t"), event.get("type"), event.get("what") or event.get("ask"))
+            for event in read_events(MAX_EVENTS)
+        }
+        for event in data.get("events") or []:
+            key = (event.get("t"), event.get("type"), event.get("what") or event.get("ask"))
+            if key in existing:
+                continue
+            add_event(
+                event.get("type", "note"),
+                when=str(event.get("t") or ""),
+                **{k: v for k, v in event.items() if k not in ("t", "type")},
+            )
+            added += 1
+
+        try:
+            _ensure_dir()
+            SEED_MARK.write_text(str(version), encoding="utf-8")
+        except Exception:
+            pass
+    return added
+
+
 def startup(version: str, extras: str = "") -> None:
     """记录一次启动，并判断这次是不是刚更新过。"""
     events = read_events(50)
@@ -256,12 +326,17 @@ def prompt_block() -> str:
         lines.append(line)
 
     if facts:
-        picked = list(facts.items())[-PROMPT_FACTS:]
+        # 按更新时间倒序：刚改过的事实必须排前面，否则永远进不了提示词
+        ordered = sorted(
+            facts.items(),
+            key=lambda item: (item[1] or {}).get("t", ""),
+            reverse=True,
+        )
         lines.append("记住的事实：")
-        for key, item in picked:
+        for key, item in ordered[:PROMPT_FACTS]:
             lines.append(f"  {key}：{item.get('v','')}")
 
-    recent = [e for e in events if e.get("type") in ("task", "update", "error")][-PROMPT_EVENTS:]
+    recent = [e for e in events if e.get("type") in ("task", "update", "error", "note")][-PROMPT_EVENTS:]
     if recent:
         lines.append("最近发生：")
         for event in recent:

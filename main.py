@@ -1144,6 +1144,9 @@ def main() -> None:
     try:
         import memory
 
+        seeded = memory.apply_seed()
+        if seeded:
+            print(f"[记忆] 已合并预置记忆 {seeded} 条")
         memory.startup(version or "未知", extras=_memory_start_note())
     except Exception as exc:
         print(f"[记忆] 启动记录失败：{exc}")
