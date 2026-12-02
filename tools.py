@@ -313,6 +313,39 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "ui_dump",
+            "description": "列出窗口里的按钮、输入框、菜单等可点元素，带精确坐标。比截图便宜好几倍，坐标还不会错。看界面时先用它；返回说控件树是空的（Electron、Qt、游戏），再改用 screenshot。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "window_keyword": {
+                        "type": "string",
+                        "description": "窗口标题的一部分，留空就是当前前台窗口",
+                    },
+                    "limit": {"type": "integer", "description": "最多列多少个，默认 60"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "ocr_screen",
+            "description": "识别屏幕上的文字并给出坐标。用于控件树读不到、但画面上有字的情况（Electron 应用、网页、弹窗、视频字幕）。比直接发截图省 token。第一次调用会自动装 OCR 组件。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "x": {"type": "integer", "description": "左上角横坐标，留空则整屏"},
+                    "y": {"type": "integer", "description": "左上角纵坐标"},
+                    "w": {"type": "integer", "description": "区域宽度"},
+                    "h": {"type": "integer", "description": "区域高度"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "find_element",
             "description": "用 Windows UI Automation 在界面里按控件名称查找按钮、菜单、输入框，返回它们的类型和屏幕中心坐标。比截图更准更快。注意：游戏画面（DirectX 自绘）查不到，游戏要用截图。",
             "parameters": {
@@ -935,6 +968,7 @@ def _pyautogui():
 _CAPTURE = {"origin": (0, 0), "scale": 1.0}
 _LAST_SENT = ""  # 上一张发给模型的图片指纹，用来避免重复上传
 _SAME_STREAK = 0
+_OCR_ENGINE = None
 _LAST_SHOT = Path(tempfile.gettempdir()) / "fpa_last_screen.png"
 
 
@@ -2150,6 +2184,163 @@ def _uia_find(name: str, control_type: str = ""):
     return matched, where
 
 
+_UI_KINDS = (
+    "Button",
+    "Edit",
+    "CheckBox",
+    "RadioButton",
+    "ComboBox",
+    "MenuItem",
+    "TabItem",
+    "ListItem",
+    "Hyperlink",
+    "SplitButton",
+    "TreeItem",
+)
+
+
+def _ui_dump(limit: int = 60, window_keyword: str = "") -> str:
+    """把窗口里的可点元素列成一张表，比截图便宜得多，坐标还精确。"""
+    if os.name != "nt":
+        return "UI Automation 只能在 Windows 上用。"
+    try:
+        from pywinauto import Desktop
+    except ImportError:
+        return "缺少依赖 pywinauto，重跑一次「一键安装.bat」。"
+
+    try:
+        desktop = Desktop(backend="uia")
+        if window_keyword:
+            scope = desktop.window(title_re=f"(?i).*{re.escape(window_keyword)}.*")
+            where = f"标题含「{window_keyword}」的窗口"
+        else:
+            import win32gui
+
+            hwnd = win32gui.GetForegroundWindow()
+            if not hwnd:
+                return "没拿到前台窗口，先让用户点一下目标窗口再试。"
+            scope = desktop.window(handle=hwnd)
+            where = "前台窗口"
+    except Exception as exc:
+        return f"枚举窗口失败：{type(exc).__name__}: {exc}"
+
+    try:
+        title = scope.window_text()
+    except Exception:
+        title = ""
+
+    try:
+        elements = scope.descendants()
+    except Exception as exc:
+        return f"读不到{where}的控件：{type(exc).__name__}: {exc}"
+
+    rows = []
+    for element in elements:
+        try:
+            info = element.element_info
+            kind = str(info.control_type or "")
+            name = (info.name or "").strip()
+            rect = info.rectangle
+            width = rect.right - rect.left
+            height = rect.bottom - rect.top
+            if not name or len(name) > 40:
+                continue
+            if width <= 0 or height <= 0:
+                continue
+            # Text 只保留有实际内容的短句，避免把整段文档倒出来
+            interesting = kind in _UI_KINDS or (kind in ("Text", "Image") and len(name) <= 24)
+            if not interesting:
+                continue
+            rows.append(
+                (
+                    rect.top,
+                    rect.left,
+                    f"[{kind}] {name}  中心=({(rect.left + rect.right) // 2},{(rect.bottom + rect.top) // 2})",
+                )
+            )
+        except Exception:
+            continue
+
+    if not rows:
+        return (
+            f"{where}里没有任何可读控件（标题：{title or '无'}）。\n"
+            "这多半是 Electron、Qt 自绘或游戏画面，控件树是空的。\n"
+            "改用 screenshot 看画面，再用 mouse_click 点。"
+        )
+
+    rows.sort(key=lambda item: (item[0], item[1]))
+    lines = [item[2] for item in rows[:limit]]
+    head = f"{where}（标题：{title or '无'}）共 {len(rows)} 个可点元素"
+    if len(rows) > limit:
+        head += f"，列前 {limit} 个，要更多就传更大的 limit"
+    return head + "：\n" + "\n".join(lines)
+
+
+def _ocr_screen(x: int = None, y: int = None, w: int = None, h: int = None) -> str:
+    """OCR 出屏幕文字和坐标，给控件树读不到的场景兜底。"""
+    try:
+        import rapidocr_onnxruntime  # noqa: F401
+    except ImportError:
+        print("[OCR] 首次使用，正在安装识别组件…", file=sys.stderr)
+        result = subprocess.run(
+            [sys.executable, "-m", "pip", "install", "-q", "rapidocr_onnxruntime",
+             "-i", "https://pypi.tuna.tsinghua.edu.cn/simple"],
+            capture_output=True,
+            text=True,
+            timeout=1800,
+        )
+        if result.returncode != 0:
+            return (
+                "OCR 组件装失败：" + (result.stderr or "")[-200:] + "\n"
+                "先用 screenshot + zoom 凑合，或者让用户手动执行：\n"
+                "pip install rapidocr_onnxruntime -i https://pypi.tuna.tsinghua.edu.cn/simple"
+            )
+
+    import numpy as np
+    from rapidocr_onnxruntime import RapidOCR
+
+    global _OCR_ENGINE
+    if _OCR_ENGINE is None:
+        _OCR_ENGINE = RapidOCR()
+
+    image, origin = _grab_screen()
+    if None not in (x, y, w, h):
+        cap = _CAPTURE.get("scale", 1.0) or 1.0
+        ox, oy = _CAPTURE.get("origin", origin)
+        left = int((ox - origin[0]) + int(x) * cap)
+        top = int((oy - origin[1]) + int(y) * cap)
+        image = image.crop(
+            (max(0, left), max(0, top),
+             min(image.width, left + int(w * cap)),
+             min(image.height, top + int(h * cap)))
+        )
+        origin = (origin[0] + left, origin[1] + top)
+
+    array = np.array(image.convert("RGB"))
+    try:
+        result, _ = _OCR_ENGINE(array)
+    except Exception as exc:
+        return f"OCR 识别失败：{type(exc).__name__}: {exc}"
+
+    if not result:
+        return "这块区域没识别出文字。"
+
+    lines = []
+    for box, text, score in result:
+        text = (text or "").strip()
+        if not text or float(score) < 0.5:
+            continue
+        cx = int(sum(point[0] for point in box) / 4) + origin[0]
+        cy = int(sum(point[1] for point in box) / 4) + origin[1]
+        lines.append((cy, cx, f"{text}  中心=({cx},{cy})"))
+
+    if not lines:
+        return "识别置信度都太低，没敢用。可以用 screenshot + zoom 看一下。"
+
+    lines.sort()
+    return f"识别到 {len(lines)} 行文字：\n" + "\n".join(item[2] for item in lines[:60])
+
+
 def _find_element(name: str, control_type: str = "") -> str:
     try:
         elements, where = _uia_find(name, control_type)
@@ -2200,6 +2391,8 @@ def _click_element(name: str, control_type: str = "") -> str:
 GUI_TOOLS = {
     "screenshot",
     "zoom",
+    "ui_dump",
+    "ocr_screen",
     "mouse_click",
     "type_text",
     "press_keys",
@@ -2331,6 +2524,15 @@ def run_tool(
             return _download_images(args["query"], args.get("count", 3))
         if name == "view_image":
             return _view_image(args["path"])
+        if name == "ui_dump":
+            return _ui_dump(
+                int(args.get("limit", 60) or 60),
+                str(args.get("window_keyword", "") or ""),
+            )
+        if name == "ocr_screen":
+            return _ocr_screen(
+                args.get("x"), args.get("y"), args.get("w"), args.get("h")
+            )
         if name == "find_element":
             return _find_element(args["name"], args.get("control_type", ""))
         if name == "click_element":
