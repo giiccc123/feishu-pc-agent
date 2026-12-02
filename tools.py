@@ -84,6 +84,20 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "read_script",
+            "description": "查看录制脚本的摘要：总步数、时长、开头和结尾各自做了什么。用户问脚本有多长、里面有什么步骤时用它，不要去 read_file 读原始 json（那里面有截图数据，会被截断导致数错步数）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "脚本名称，例如 崩坏3签到；也可以给完整路径"}
+                },
+                "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "list_files",
             "description": "列出某个文件夹里的文件和子目录。可以传相对工作目录的路径，也可以传允许目录内的绝对路径。",
             "parameters": {
@@ -271,7 +285,7 @@ TOOLS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "name": {"type": "string", "description": "脚本名称，例如 崩坏3签到"},
+                    "name": {"type": "string", "description": "脚本名称，例如 崩坏3签到；也可以给完整路径"},
                     "verify": {
                         "type": "boolean",
                         "description": "是否核对画面，默认 true，不要关",
@@ -582,7 +596,19 @@ def _read_file(path: str) -> str:
     target = _resolve(path)
     if not target.is_file():
         return f"文件不存在: {target}"
-    return _clip(_decode(target.read_bytes()))
+
+    raw = target.read_bytes()
+    # 录制脚本每一步都存了截图 base64，直接截断会让模型误判总步数
+    if target.suffix.lower() == ".json":
+        try:
+            payload = json.loads(_decode(raw))
+        except Exception:
+            payload = None
+        if isinstance(payload, dict) and isinstance(payload.get("events"), list):
+            import macro
+
+            return macro.describe(str(target))
+    return _clip(_decode(raw))
 
 
 def _write_file(path: str, content: str) -> str:
@@ -1932,6 +1958,10 @@ def run_tool(
         return "还没开启接管模式。请先让用户发送 /接管，再操作鼠标键盘。"
 
     try:
+        if name == "read_script":
+            from macro import describe
+
+            return describe(args["name"])
         if name == "find_files":
             return _find_files(args["keyword"], args.get("root", ""))
         if name == "list_files":
