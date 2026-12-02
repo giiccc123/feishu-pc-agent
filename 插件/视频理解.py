@@ -35,12 +35,49 @@ app = MCPServer("video")
 
 # ---------------------------------------------------------------- 基础工具
 
+def _candidate_dirs() -> list:
+    """FFmpeg 常见的落点。winget/scoop/choco 装完不一定立刻进 PATH。"""
+    home = Path.home()
+    local = os.environ.get("LOCALAPPDATA", str(home / "AppData" / "Local"))
+    dirs = [
+        os.environ.get("FFMPEG_HOME", ""),
+        str(Path(__file__).resolve().parent.parent / "bin"),  # 程序目录下自带的
+        os.path.join(local, "Microsoft", "WinGet", "Links"),
+        str(home / "scoop" / "shims"),
+        r"C:\ffmpeg\bin",
+        r"C:\ProgramData\chocolatey\bin",
+        os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "ffmpeg", "bin"),
+    ]
+    # winget 实际装在 Packages\Gyan.FFmpeg*\**\bin
+    packages = Path(local) / "Microsoft" / "WinGet" / "Packages"
+    if packages.is_dir():
+        for item in packages.glob("*FFmpeg*"):
+            dirs.extend(str(p.parent) for p in item.glob("*/bin/ffmpeg.exe"))
+    return [d for d in dirs if d]
+
+
+def _locate(name: str) -> str:
+    explicit = os.environ.get(f"{name.upper()}_PATH", "")
+    if explicit and Path(explicit).is_file():
+        return explicit
+
+    found = shutil.which(name)
+    if found:
+        return found
+
+    for folder in _candidate_dirs():
+        candidate = Path(folder) / f"{name}.exe"
+        if candidate.is_file():
+            return str(candidate)
+    return ""
+
+
 def _ffmpeg() -> str:
-    return shutil.which("ffmpeg") or ""
+    return _locate("ffmpeg")
 
 
 def _ffprobe() -> str:
-    return shutil.which("ffprobe") or ""
+    return _locate("ffprobe")
 
 
 def _run(args: list, timeout: int = 600) -> subprocess.CompletedProcess:
@@ -361,10 +398,13 @@ def video_index(source: str, subtitles: str = "") -> str:
     subtitles 可选：本地 srt/vtt 字幕文件路径，优先于视频自带的字幕。
     """
     if not _ffmpeg():
+        looked = "、".join(_candidate_dirs()[:4])
         return (
             "这台电脑上没有 FFmpeg，读不了视频。\n"
             "让用户装一下：winget install Gyan.FFmpeg\n"
-            "装完关掉黑窗口重新启动程序再试。"
+            f"（已经找过这些位置：{looked}）\n"
+            "装完一定要关掉黑窗口、重新双击 start.bat —— 插件是新进程，"
+            "不重启就读不到新的 PATH。搬 ffmpeg.exe 到别的目录没用。"
         )
 
     source = (source or "").strip().strip('"').strip("'")

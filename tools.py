@@ -52,6 +52,7 @@ RISK_RULES = [
     ("会格式化磁盘或改分区", r"(?i)\b(format|diskpart|mkfs|fdisk|bcdedit|bootrec)\b"),
     ("会关机、重启或注销", r"(?i)\b(shutdown|logoff|restart-computer|stop-computer)\b"),
     ("会修改注册表", r"(?i)\breg(\.exe)?\s+(add|delete|import|restore)\b"),
+    ("会改写环境变量，可能导致其他软件找不到命令", r"(?i)\bsetx\b|\bset\s+path\s*=|setenvironmentvariable"),
     ("会改动系统服务", r"(?i)\bsc(\.exe)?\s+(delete|stop|config|create)\b"),
     ("会修改文件权限或所有者", r"(?i)\b(takeown|icacls|cacls|attrib)\b"),
     ("会修改系统用户或用户组", r"(?i)\bnet(\.exe)?\s+(user|localgroup|group)\b"),

@@ -882,6 +882,14 @@ def main() -> None:
     print(f"工作目录: {config.WORKSPACE}")
     print(f"危险命令确认等待: {config.APPROVAL_TIMEOUT}s")
     try:
+        import envfix
+
+        note = envfix.refresh_path()
+        if note:
+            print(f"环境变量: {note}")
+    except Exception:
+        pass
+    try:
         import network
 
         print(f"网络线路: {network.describe_proxy()}")
