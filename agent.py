@@ -13,19 +13,21 @@ from tools import IMAGE_PREFIX, all_tools, run_tool
 
 
 def _make_client(ignore_proxy: bool = False) -> OpenAI:
+    # 分项超时：连不上时 10 秒就报错，不要傻等 180 秒让人以为死了
+    import httpx
+
+    limits = httpx.Timeout(
+        float(config.MODEL_TIMEOUT), connect=10.0, read=float(config.MODEL_TIMEOUT)
+    )
     kwargs = {}
     if ignore_proxy:
         # 有些代理软件（Clash、SakuraCat 等）会设全局代理，
         # httpx 会自动读 HTTP_PROXY/HTTPS_PROXY，导致连不上国内接口。
-        import httpx
-
-        kwargs["http_client"] = httpx.Client(
-            trust_env=False, timeout=float(config.MODEL_TIMEOUT)
-        )
+        kwargs["http_client"] = httpx.Client(trust_env=False, timeout=limits)
     return OpenAI(
         api_key=config.DEEPSEEK_API_KEY,
         base_url=config.DEEPSEEK_BASE_URL,
-        timeout=float(config.MODEL_TIMEOUT),
+        timeout=limits,
         max_retries=0,  # 重试由 _ask_model 自己做，带日志和退避
         **kwargs,
     )
@@ -49,14 +51,15 @@ def _make_proxy_client(url: str) -> OpenAI:
     """
     import httpx
 
+    limits = httpx.Timeout(
+        float(config.MODEL_TIMEOUT), connect=10.0, read=float(config.MODEL_TIMEOUT)
+    )
     return OpenAI(
         api_key=config.DEEPSEEK_API_KEY,
         base_url=config.DEEPSEEK_BASE_URL,
-        timeout=float(config.MODEL_TIMEOUT),
+        timeout=limits,
         max_retries=0,
-        http_client=httpx.Client(
-            trust_env=False, proxy=url, timeout=float(config.MODEL_TIMEOUT)
-        ),
+        http_client=httpx.Client(trust_env=False, proxy=url, timeout=limits),
     )
 
 
@@ -300,14 +303,20 @@ def _ask_model(messages: list[dict], attempts: int = 3, tools: Optional[list] = 
         print(f"[图片] 本次请求附带 {attached} 张截图")
     for attempt in range(attempts):
         route = routes[index]
+        model = config.VISION_MODEL if _has_image(messages) else config.DEEPSEEK_MODEL
+        print(f"[模型] 请求中…（{model}，{'直连' if route == 'direct' else '代理'}）")
+        started = time.time()
         try:
             response = _client(route).chat.completions.create(
-                model=config.VISION_MODEL if _has_image(messages) else config.DEEPSEEK_MODEL,
+                model=model,
                 messages=messages,
                 tools=tools if tools is not None else all_tools(),
                 tool_choice="auto",
                 temperature=0.2,
             )
+            spent = time.time() - started
+            if spent > 5:
+                print(f"[模型] 已返回，用时 {spent:.1f}s")
             if _last_good != route:
                 print(f"[线路] 走{'直连' if route == 'direct' else '代理'}成功")
                 _last_good = route
@@ -318,6 +327,12 @@ def _ask_model(messages: list[dict], attempts: int = 3, tools: Optional[list] = 
             if not _is_retryable(exc):
                 raise
             last = exc
+            spent = time.time() - started
+            if spent >= 9 and ("Timeout" in type(exc).__name__ or "Connect" in type(exc).__name__):
+                print(
+                    f"[模型] 这条线路不通（{type(exc).__name__}，等了 {spent:.0f}s）。"
+                    "检查是不是开着代理、或这台机器访问不了 api.deepseek.com"
+                )
             if index + 1 < len(routes):
                 index += 1
                 nxt = "直连" if routes[index] == "direct" else "代理"

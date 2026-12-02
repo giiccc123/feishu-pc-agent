@@ -288,7 +288,46 @@ def _self_check() -> str:
         lines.append("结论：必须走代理才通。把 .env 里 LLM_NO_PROXY 留空，然后重启程序。")
     else:
         lines.append("结论：两条路都不通。先确认这台机器能不能上外网。")
+
+    lines.append("")
+    lines.append(_live_model_probe())
     return "\n".join(lines)
+
+
+def _live_model_probe() -> str:
+    """真发一次最小请求。前面的检查都通、但就是没回复时，这一步才说明问题。"""
+    started = time.time()
+    try:
+        from openai import OpenAI
+
+        import config
+
+        client = OpenAI(
+            api_key=config.DEEPSEEK_API_KEY,
+            base_url=config.DEEPSEEK_BASE_URL,
+            timeout=20.0,
+            max_retries=0,
+        )
+        response = client.chat.completions.create(
+            model=config.DEEPSEEK_MODEL,
+            messages=[{"role": "user", "content": "hi"}],
+            max_tokens=1,
+        )
+        used = getattr(getattr(response, "usage", None), "total_tokens", 0)
+        return f"真实请求：成功（{time.time() - started:.1f}s，消耗 {used} token）"
+    except Exception as exc:
+        name = type(exc).__name__
+        detail = str(exc)[:120]
+        hint = ""
+        if "Timeout" in name or "timeout" in detail.lower():
+            hint = "\n  请求超时：网络到不了 DeepSeek。关掉代理软件再试，或换个网络。"
+        elif "Authentication" in name or "401" in detail:
+            hint = "\n  Key 被拒：回 DeepSeek 后台重新复制，注意前后别有空格。"
+        elif "Connection" in name or "Connect" in name:
+            hint = "\n  连不上：DNS 或防火墙问题。可以在 .env 里把 DEEPSEEK_BASE_URL 改成 https://api.deepseek.com 再试。"
+        elif "Insufficient" in name or "402" in detail or "余额" in detail:
+            hint = "\n  余额不足：去 DeepSeek 后台充值。"
+        return f"真实请求：失败（{name}，{time.time() - started:.1f}s）\n  {detail}{hint}"
 
 
 def _extract_text(content: str) -> str:
@@ -534,6 +573,30 @@ def _ask_parallel(chat_id: str, message_id: str, count: int) -> bool:
     return bool(entry["allowed"])
 
 
+def _friendly_error(exc: Exception) -> str:
+    """把模型接口的异常翻译成用户能自己处理的一句话。"""
+    name = type(exc).__name__
+    text = str(exc)
+    low = text.lower()
+    if "402" in text or "insufficient" in low or "余额" in text:
+        return "DeepSeek 余额不足，去 platform.deepseek.com 充点钱再试。"
+    if "401" in text or "authentication" in low or "invalid api key" in low:
+        return "DeepSeek 的 Key 无效。回后台重新复制一次，注意前后不要带空格。"
+    if "timeout" in name.lower() or "timed out" in low:
+        return (
+            "等模型回话超时了：这台机器连不上 api.deepseek.com。\n"
+            "先检查是不是开着代理软件，关掉再试；还是不行就发 /自检 看详细结果。"
+        )
+    if "connection" in name.lower() or "connect" in low:
+        return (
+            "连不上 DeepSeek 的服务器。\n"
+            "多为网络或 DNS 问题：关掉代理软件、换个网络，再发 /自检 看是哪一环断的。"
+        )
+    if "416" in text or "429" in text:
+        return "请求太频繁被限流了，等十几秒再发。"
+    return f"执行出错：{name}: {text[:150]}"
+
+
 def _run_task(chat_id: str, message_id: str, text: str) -> None:
     approve = _ask_approval(chat_id, message_id)
     print(f"[执行] {text[:50]}")
@@ -552,7 +615,7 @@ def _run_task(chat_id: str, message_id: str, text: str) -> None:
             )
         except Exception as exc:
             traceback.print_exc()
-            answer = f"执行出错：{exc}"
+            answer = _friendly_error(exc)
         finally:
             set_file_sender(None)
             set_parallel_asker(None)
