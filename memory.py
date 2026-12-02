@@ -1,0 +1,276 @@
+"""跨重启的记忆：事件流水 + 稳定事实。
+
+只记「发生了什么」和「用户明确说过的事实」，
+不记聊天全文，也不让模型把自己猜的东西写进来。
+
+文件都在程序目录的 memory/ 下，更新程序时不会被覆盖。
+"""
+
+import json
+import re
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+MEM_DIR = ROOT / "memory"
+EVENT_FILE = MEM_DIR / "事件.jsonl"
+FACT_FILE = MEM_DIR / "事实.json"
+
+MAX_EVENTS = 400          # 文件里最多留这么多条
+KEEP_AFTER_TRIM = 250     # 超过上限后保留最近这么多条
+MAX_FACTS = 200           # 事实条目上限
+PROMPT_EVENTS = 6         # 注入提示词的事件条数
+PROMPT_FACTS = 10         # 注入提示词的事实条数
+
+_LOCK = threading.Lock()
+
+# 写进记忆前先抹掉这些，避免密钥、Cookie 落盘
+_SECRETS = [
+    (re.compile(r"sk-[A-Za-z0-9_\-]{8,}"), "sk-***"),
+    (re.compile(r"cli_[A-Za-z0-9]{8,}"), "cli_***"),
+    (re.compile(r"(?i)(secret|token|cookie|password)\s*[:=]\s*\S+"), r"\1=***"),
+    (re.compile(r"\b\d{17}[\dXx]\b"), "***"),
+]
+
+
+def _scrub(text: str) -> str:
+    value = str(text or "")
+    for pattern, repl in _SECRETS:
+        value = pattern.sub(repl, value)
+    return value.strip()
+
+
+def _now() -> str:
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _ensure_dir() -> None:
+    MEM_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _write_json(path: Path, data) -> None:
+    _ensure_dir()
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path)
+
+
+def read_events(limit: int = 50) -> list[dict]:
+    if not EVENT_FILE.exists():
+        return []
+    items = []
+    try:
+        for line in EVENT_FILE.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                items.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+    except Exception:
+        return []
+    return items[-limit:]
+
+
+def add_event(kind: str, **fields) -> None:
+    with _LOCK:
+        _ensure_dir()
+        record = {"t": _now(), "type": kind}
+        for key, value in fields.items():
+            if value is None or value == "":
+                continue
+            record[key] = _scrub(value) if isinstance(value, str) else value
+        try:
+            with open(EVENT_FILE, "a", encoding="utf-8") as handle:
+                handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+        except Exception:
+            return
+        _trim_events()
+
+
+def _trim_events() -> None:
+    try:
+        lines = EVENT_FILE.read_text(encoding="utf-8").splitlines()
+    except Exception:
+        return
+    if len(lines) <= MAX_EVENTS:
+        return
+    keep = [line for line in lines if line.strip()][-KEEP_AFTER_TRIM:]
+    dropped = len(lines) - len(keep)
+    keep.insert(0, json.dumps(
+        {"t": _now(), "type": "trim", "kept": len(keep), "dropped": dropped},
+        ensure_ascii=False,
+    ))
+    try:
+        EVENT_FILE.write_text("\n".join(keep) + "\n", encoding="utf-8")
+    except Exception:
+        pass
+
+
+def load_facts() -> dict:
+    if not FACT_FILE.exists():
+        return {}
+    try:
+        data = json.loads(FACT_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def set_fact(key: str, value: str) -> str:
+    key = _scrub(key)[:40]
+    if not key:
+        return "记东西得给个名字，比如「我的工作目录」。"
+    value = _scrub(value)[:300]
+    if not value:
+        return "内容不能是空的。"
+
+    with _LOCK:
+        facts = load_facts()
+        if key not in facts and len(facts) >= MAX_FACTS:
+            return f"记忆条数到上限（{MAX_FACTS} 条）了，先让我忘掉几条不用的。"
+        old = (facts.get(key) or {}).get("v", "")
+        facts[key] = {"v": value, "t": _now()}
+        try:
+            _write_json(FACT_FILE, facts)
+        except Exception as exc:
+            return f"写入失败：{exc}"
+    if old and old != value:
+        return f"记住了：{key} = {value}（原来记的是「{old}」，已更新）"
+    return f"记住了：{key} = {value}"
+
+
+def forget(key: str) -> str:
+    key = _scrub(key)
+    with _LOCK:
+        facts = load_facts()
+        if key not in facts:
+            matched = [k for k in facts if key and key in k]
+            if len(matched) == 1:
+                key = matched[0]
+            elif matched:
+                return "有好几条都匹配，说具体点：\n" + "\n".join(f"· {k}" for k in matched[:8])
+            else:
+                return f"没记过「{key}」这条。"
+        facts.pop(key, None)
+        try:
+            _write_json(FACT_FILE, facts)
+        except Exception as exc:
+            return f"删除失败：{exc}"
+    return f"已经忘掉「{key}」。"
+
+
+def recall(query: str = "", limit: int = 8) -> str:
+    """在事实和事件里找相关的几条。不做语义检索，纯关键词匹配。"""
+    query = (query or "").strip()
+    facts = load_facts()
+    events = read_events(MAX_EVENTS)
+
+    def hit(text: str) -> bool:
+        return not query or query.lower() in str(text).lower()
+
+    fact_hits = [(k, v) for k, v in facts.items() if hit(k) or hit(v.get("v", ""))]
+    event_hits = [
+        e for e in reversed(events)
+        if hit(json.dumps(e, ensure_ascii=False))
+    ]
+
+    if not fact_hits and not event_hits:
+        return "记忆里没有和这个相关的。你可以直接告诉我「记住……」，我就存下来。"
+
+    lines = []
+    if fact_hits:
+        lines.append("记住的事：")
+        for key, item in fact_hits[:limit]:
+            lines.append(f"  {key}：{item.get('v','')}（{item.get('t','')}）")
+    if event_hits:
+        lines.append("发生过的事：")
+        for event in event_hits[:limit]:
+            lines.append("  " + _event_line(event))
+    return "\n".join(lines)
+
+
+def _event_line(event: dict) -> str:
+    kind = event.get("type", "")
+    when = event.get("t", "")
+    if kind == "start":
+        detail = f"程序启动，版本 {event.get('version','?')}"
+        if event.get("from"):
+            detail += f"（从 {event['from']} 更新而来）"
+        return f"{when} {detail}"
+    if kind == "update":
+        flag = "成功" if event.get("ok") else "失败"
+        detail = f" 版本 {event['version']}" if event.get("version") else ""
+        if event.get("files"):
+            detail += f"，{event['files']} 个文件"
+        return f"{when} 更新程序：{flag}{detail}"
+    if kind == "task":
+        flag = "完成" if event.get("ok", True) else "失败"
+        return f"{when} 做了「{event.get('ask','?')}」→ {flag}：{event.get('result','')}"
+    if kind == "error":
+        return f"{when} 出错：{event.get('what','')}"
+    if kind == "note":
+        return f"{when} {event.get('what','')}"
+    return f"{when} {kind}"
+
+
+def startup(version: str, extras: str = "") -> None:
+    """记录一次启动，并判断这次是不是刚更新过。"""
+    events = read_events(50)
+    last_version = ""
+    for event in reversed(events):
+        if event.get("type") == "start":
+            last_version = event.get("version", "")
+            break
+
+    previous = last_version if last_version and last_version != version else ""
+    add_event("start", version=version, **{"from": previous})
+    if extras:
+        add_event("note", what=extras)
+
+
+def add_task(ask: str, result: str, ok: bool = True) -> None:
+    add_event(
+        "task",
+        ask=(ask or "")[:60],
+        result=(result or "")[:160],
+        ok=bool(ok),
+    )
+
+
+def prompt_block() -> str:
+    """拼进系统提示的一小段长期记忆，控制在几百字以内。"""
+    facts = load_facts()
+    events = read_events(MAX_EVENTS)
+
+    lines = []
+    starts = [e for e in events if e.get("type") == "start"]
+    if starts:
+        latest = starts[-1]
+        line = f"当前版本 {latest.get('version','?')}，本次启动于 {latest.get('t','?')}"
+        if latest.get("from"):
+            line += f"；那次是从 {latest['from']} 更新过来的"
+        lines.append(line)
+
+    if facts:
+        picked = list(facts.items())[-PROMPT_FACTS:]
+        lines.append("记住的事实：")
+        for key, item in picked:
+            lines.append(f"  {key}：{item.get('v','')}")
+
+    recent = [e for e in events if e.get("type") in ("task", "update", "error")][-PROMPT_EVENTS:]
+    if recent:
+        lines.append("最近发生：")
+        for event in recent:
+            lines.append("  " + _event_line(event))
+
+    if not lines:
+        return ""
+    return (
+        "\n\n【长期记忆】以下是你重启后仍然记得的信息，可以直接用，不要假装不知道：\n"
+        + "\n".join(lines)
+        + "\n（想查更早的事用 recall，想记住新的事用 remember）"
+    )

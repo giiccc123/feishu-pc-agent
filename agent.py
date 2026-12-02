@@ -181,6 +181,12 @@ def _build_messages(chat_id: str, text: str, takeover: bool) -> list[dict]:
         else "未开启（要截图或操作鼠标时，才请用户发送 /接管）"
     )
     system = SYSTEM_PROMPT + f"\n\n当前接管状态：{state}"
+    try:
+        import memory
+
+        system += memory.prompt_block()
+    except Exception:
+        pass
     return [{"role": "system", "content": system}, *past, {"role": "user", "content": text}]
 
 

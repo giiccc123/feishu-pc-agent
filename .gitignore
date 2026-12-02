@@ -7,6 +7,8 @@
 定时任务.json
 定时状态.json
 运行日志.txt
+memory/
+.backup/
 脚本/
 图片/
 收到的文件/

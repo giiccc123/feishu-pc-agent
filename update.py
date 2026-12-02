@@ -229,6 +229,12 @@ def apply_package(archive: Path, log=print) -> tuple[bool, str]:
 
     new_version = _current_version()
     _prune_backups()
+    try:
+        import memory
+
+        memory.add_event("update", ok=True, version=new_version, files=replaced)
+    except Exception:
+        pass
     lines = [
         f"已更新 {replaced} 个文件（备份 {backed} 个到 .backup/{stamp}）",
         f"版本：{old_version} → {new_version}",

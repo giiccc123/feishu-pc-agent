@@ -573,6 +573,23 @@ def _ask_parallel(chat_id: str, message_id: str, count: int) -> bool:
     return bool(entry["allowed"])
 
 
+def _memory_start_note() -> str:
+    """启动时顺手记一句环境情况，方便以后回溯。"""
+    try:
+        import network
+
+        return f"网络：{network.describe_proxy()}"
+    except Exception:
+        return ""
+
+
+def _current_version() -> str:
+    try:
+        return (Path(__file__).with_name("VERSION")).read_text(encoding="utf-8").strip()
+    except Exception:
+        return ""
+
+
 def _friendly_error(exc: Exception) -> str:
     """把模型接口的异常翻译成用户能自己处理的一句话。"""
     name = type(exc).__name__
@@ -606,6 +623,7 @@ def _run_task(chat_id: str, message_id: str, text: str) -> None:
         print("[排队] 前一个任务还没结束")
         _reply(message_id, "前面还有任务在跑（可能在处理视频或执行长命令），我排着队，完了立刻接着做。")
         _task_lock.acquire()
+    failed = False
     try:
         set_file_sender(lambda path: _upload_file(chat_id, path))
         set_parallel_asker(lambda count: _ask_parallel(chat_id, message_id, count))
@@ -616,11 +634,18 @@ def _run_task(chat_id: str, message_id: str, text: str) -> None:
         except Exception as exc:
             traceback.print_exc()
             answer = _friendly_error(exc)
+            failed = True
         finally:
             set_file_sender(None)
             set_parallel_asker(None)
     finally:
         _task_lock.release()
+    try:
+        import memory
+
+        memory.add_task(text, answer, ok=not failed)
+    except Exception:
+        pass
     print(f"[回复] {answer[:80]}")
     _reply(message_id, answer)
 
@@ -1113,11 +1138,15 @@ def main() -> None:
     _ensure_deps()
     config.validate()
     print(f"App ID: {config.FEISHU_APP_ID}")
-    try:
-        version = (Path(__file__).with_name("VERSION")).read_text(encoding="utf-8").strip()
+    version = _current_version()
+    if version:
         print(f"版本: {version}")
-    except Exception:
-        pass
+    try:
+        import memory
+
+        memory.startup(version or "未知", extras=_memory_start_note())
+    except Exception as exc:
+        print(f"[记忆] 启动记录失败：{exc}")
     print(f"管理员权限: {'是' if _is_admin() else '否（启动需要提权的游戏时会弹 UAC）'}")
     print(f"接管状态: {'已开启' if _takeover else '未开启（发送 /接管 开启，本次运行有效）'}")
     steps = config.MAX_STEPS if config.MAX_STEPS else "不限"

@@ -169,6 +169,49 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "remember",
+            "description": "把用户明确说过、以后还用得上的事实记下来（常用目录、偏好、账号习惯）。只记用户说的，不要把你自己的猜测当事实写进去。重启后依然记得。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "key": {"type": "string", "description": "简短名字，比如「我的工作目录」「用户偏好」"},
+                    "value": {"type": "string", "description": "要记住的内容，一句话"},
+                },
+                "required": ["key", "value"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "recall",
+            "description": "在长期记忆里查以前发生过什么、记过什么。用户问「上次那个事弄完了吗」「我之前说过什么」时用它。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "关键词，比如「更新」「工作目录」；留空则列出最近的"},
+                    "limit": {"type": "integer", "description": "最多返回几条，默认 8"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "forget",
+            "description": "删掉一条长期记忆。用户说「忘了这个」「别记着这个」时用。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "key": {"type": "string", "description": "要删掉的名字，可以只写一部分"},
+                },
+                "required": ["key"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "task_env",
             "description": "管理本次任务专用的临时环境变量。只影响这次任务里 run_command 启动的命令，任务结束自动清空；不会写进主程序、不会改系统变量、不需要管理员权限。需要临时给某条命令加 PATH、PYTHONPATH、FFMPEG_PATH 之类时用它，绝对不要用 setx。",
             "parameters": {
@@ -2498,6 +2541,18 @@ def run_tool(
             return _read_file(args["path"])
         if name == "write_file":
             return _write_file(args["path"], args["content"])
+        if name == "remember":
+            import memory
+
+            return memory.set_fact(args.get("key", ""), args.get("value", ""))
+        if name == "recall":
+            import memory
+
+            return memory.recall(args.get("query", ""), int(args.get("limit", 8) or 8))
+        if name == "forget":
+            import memory
+
+            return memory.forget(args.get("key", ""))
         if name == "task_env":
             return _task_env_tool(
                 args.get("action", "list"),
