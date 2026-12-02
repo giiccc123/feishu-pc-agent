@@ -475,9 +475,10 @@ def handle_message(
     approve: Optional[Callable[[str, str], bool]] = None,
     takeover: bool = False,
 ) -> str:
-    from tools import reset_task_env
+    from tools import reset_screen_cache, reset_task_env
 
     reset_task_env()  # 每次任务从干净的环境变量开始
+    reset_screen_cache()  # 上一轮的画面指纹也不能带过来
     try:
         return _handle_message_inner(chat_id, text, approve, takeover)
     finally:

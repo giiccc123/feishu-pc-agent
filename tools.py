@@ -314,7 +314,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "ui_dump",
-            "description": "列出窗口里的按钮、输入框、菜单等可点元素，带精确坐标。比截图便宜好几倍，坐标还不会错。看界面时先用它；返回说控件树是空的（Electron、Qt、游戏），再改用 screenshot。",
+            "description": "列出窗口里的按钮、输入框、菜单等可点元素，带精确坐标（坐标可直接给 mouse_click 用）。比截图便宜好几倍，坐标还不会错。看界面时先用它；返回说控件树是空的（Electron、Qt、游戏），再改用 screenshot。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -331,7 +331,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "ocr_screen",
-            "description": "识别屏幕上的文字并给出坐标。用于控件树读不到、但画面上有字的情况（Electron 应用、网页、弹窗、视频字幕）。比直接发截图省 token。第一次调用会自动装 OCR 组件。",
+            "description": "识别屏幕上的文字并给出坐标（坐标可直接给 mouse_click 用）。用于控件树读不到、但画面上有字的情况（Electron 应用、网页、弹窗、视频字幕）。比直接发截图省 token。第一次调用会自动装 OCR 组件。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1046,6 +1046,20 @@ def _encode_png(image, colors: int = 128) -> str:
     return base64.b64encode(buffer.getvalue()).decode()
 
 
+def reset_screen_cache() -> None:
+    """每次新任务开始时清掉上一轮的画面指纹。
+
+    否则新任务的第一张截图如果恰好和上个任务最后一张一样，
+    就会被当成「重复画面」扣下来不发，模型啥也看不到。
+    """
+    global _LAST_SENT, _SAME_STREAK
+    _LAST_SENT = ""
+    _SAME_STREAK = 0
+    # 坐标基准也要重置：新任务没截图就点击时，不能沿用上一轮的裁剪原点
+    _CAPTURE["origin"] = (0, 0)
+    _CAPTURE["scale"] = 1.0
+
+
 def _screenshot() -> str:
     """截屏并交给模型。
 
@@ -1056,7 +1070,7 @@ def _screenshot() -> str:
     from PIL import Image, ImageStat
 
     image, origin = _grab_screen()
-    image = _crop_to_window(image, origin)
+    image, origin = _crop_to_window(image, origin)
 
     real_width = image.width
     limit = config.SCREENSHOT_MAX_SIDE
@@ -1103,25 +1117,34 @@ def _screenshot() -> str:
 
 
 def _crop_to_window(image, origin):
-    """前台窗口明显小于整块屏幕时，裁到窗口范围，省一大截像素。"""
+    """前台窗口明显小于整块屏幕时，裁到窗口范围，省一大截像素。
+
+    返回值必须带上新的原点：裁剪之后坐标基准变了，否则点击会整体偏移。
+    """
     if not config.SCREENSHOT_CROP_WINDOW or config.SCREENSHOT_MONITOR != "focus":
-        return image
+        return image, origin
     try:
         import ctypes
         from ctypes import wintypes
 
         rect = wintypes.RECT()
         user32 = ctypes.windll.user32
-        if not user32.GetWindowRect(user32.GetForegroundWindow(), ctypes.byref(rect)):
-            return image
+        # 64 位下窗口句柄是 8 字节，不声明类型会被截断成 32 位
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        user32.GetWindowRect.restype = wintypes.BOOL
+
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd or not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return image, origin
 
         left, top = rect.left, rect.top
         width = rect.right - rect.left
         height = rect.bottom - rect.top
         if width < 400 or height < 300:
-            return image
+            return image, origin
         if width * height > image.width * image.height * 0.75:
-            return image  # 接近全屏就没必要裁
+            return image, origin  # 接近全屏就没必要裁
 
         margin = 24
         box = (
@@ -1130,11 +1153,11 @@ def _crop_to_window(image, origin):
             min(image.width, left - origin[0] + width + margin),
             min(image.height, top - origin[1] + height + margin),
         )
-        cropped = image.crop(box)
-        _CAPTURE["origin"] = (origin[0] + box[0], origin[1] + box[1])
-        return cropped
+        if box[2] - box[0] < 200 or box[3] - box[1] < 150:
+            return image, origin
+        return image.crop(box), (origin[0] + box[0], origin[1] + box[1])
     except Exception:
-        return image
+        return image, origin
 
 
 def _zoom(x: int, y: int, w: int, h: int, scale: float = 2.0) -> str:
@@ -1190,6 +1213,17 @@ def _to_screen(x: int, y: int) -> tuple[int, int]:
     scale = _CAPTURE["scale"]
     ox, oy = _CAPTURE["origin"]
     return int(ox + x * scale), int(oy + y * scale)
+
+
+def _to_shot(real_x: float, real_y: float) -> tuple[int, int]:
+    """真实屏幕坐标 → 上一张截图里的坐标。
+
+    mouse_click 吃的是截图坐标，而 UI Automation 和 OCR 给的
+    都是真实屏幕坐标，不换算就会点偏（缩放 1.5 倍时能偏出几十像素）。
+    """
+    scale = _CAPTURE["scale"] or 1.0
+    ox, oy = _CAPTURE["origin"]
+    return int((real_x - ox) / scale), int((real_y - oy) / scale)
 
 
 def _mouse_click(x: int, y: int, double: bool = False) -> str:
@@ -2251,15 +2285,18 @@ def _ui_dump(limit: int = 60, window_keyword: str = "") -> str:
             interesting = kind in _UI_KINDS or (kind in ("Text", "Image") and len(name) <= 24)
             if not interesting:
                 continue
+            cx, cy = _to_shot((rect.left + rect.right) / 2, (rect.bottom + rect.top) / 2)
             rows.append(
                 (
                     rect.top,
                     rect.left,
-                    f"[{kind}] {name}  中心=({(rect.left + rect.right) // 2},{(rect.bottom + rect.top) // 2})",
+                    f"[{kind}] {name}  点击坐标=({cx},{cy})",
                 )
             )
         except Exception:
             continue
+        if len(rows) >= limit * 5:  # 大页面别无限往下翻，太慢
+            break
 
     if not rows:
         return (
@@ -2330,9 +2367,10 @@ def _ocr_screen(x: int = None, y: int = None, w: int = None, h: int = None) -> s
         text = (text or "").strip()
         if not text or float(score) < 0.5:
             continue
-        cx = int(sum(point[0] for point in box) / 4) + origin[0]
-        cy = int(sum(point[1] for point in box) / 4) + origin[1]
-        lines.append((cy, cx, f"{text}  中心=({cx},{cy})"))
+        real_x = sum(point[0] for point in box) / 4 + origin[0]
+        real_y = sum(point[1] for point in box) / 4 + origin[1]
+        cx, cy = _to_shot(real_x, real_y)
+        lines.append((real_y, real_x, f"{text}  点击坐标=({cx},{cy})"))
 
     if not lines:
         return "识别置信度都太低，没敢用。可以用 screenshot + zoom 看一下。"
