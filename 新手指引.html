@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>电脑助手 · 完整使用指引</title>
+<style>
+  :root{
+    --ink:#1a1c22; --sub:#5a6270; --line:#e3e7ee; --bg:#ffffff;
+    --brand:#2b5cff; --soft:#f4f7ff; --warn:#fff6e6; --warnline:#f0b429;
+    --ok:#0f9d58; --bad:#d93025;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; background:#eef1f6; color:var(--ink);
+    font-family:"PingFang SC","Microsoft YaHei","Hiragino Sans GB",system-ui,sans-serif;
+    font-size:15px; line-height:1.75;
+  }
+  .page{
+    max-width:820px; margin:0 auto 28px; background:var(--bg);
+    padding:56px 64px 72px; box-shadow:0 2px 18px rgba(20,30,60,.08);
+  }
+  h1{font-size:30px; margin:0 0 6px; letter-spacing:-.5px}
+  .lead{color:var(--sub); font-size:15px; margin:0 0 34px}
+  h2{
+    font-size:20px; margin:44px 0 14px; padding-bottom:10px;
+    border-bottom:2px solid var(--line);
+  }
+  h2 .num{
+    display:inline-block; min-width:30px; height:30px; line-height:30px;
+    background:var(--brand); color:#fff; border-radius:8px;
+    text-align:center; font-size:15px; margin-right:10px; font-weight:600;
+  }
+  h3{font-size:16px; margin:26px 0 8px}
+  p{margin:10px 0}
+  ol,ul{margin:10px 0 10px 22px; padding:0}
+  li{margin:7px 0}
+  code{
+    background:#f2f4f8; padding:2px 6px; border-radius:4px;
+    font-family:ui-monospace,Consolas,"Courier New",monospace; font-size:13.5px;
+  }
+  pre{
+    background:#1e222b; color:#e6e9ef; padding:16px 18px; border-radius:10px;
+    overflow-x:auto; font-size:13px; line-height:1.65;
+    font-family:ui-monospace,Consolas,"Courier New",monospace;
+  }
+  pre .c{color:#7f8a9e}
+  table{border-collapse:collapse; width:100%; margin:14px 0; font-size:14px}
+  th,td{border:1px solid var(--line); padding:9px 12px; text-align:left; vertical-align:top}
+  th{background:var(--soft); font-weight:600}
+  .tip,.warn{
+    border-left:4px solid var(--brand); background:var(--soft);
+    padding:12px 16px; border-radius:0 8px 8px 0; margin:14px 0; font-size:14px;
+  }
+  .warn{border-left-color:var(--warnline); background:var(--warn)}
+  .tip b,.warn b{display:block; margin-bottom:2px}
+  .check{list-style:none; margin-left:0}
+  .check li{padding-left:26px; position:relative}
+  .check li::before{
+    content:""; position:absolute; left:0; top:7px;
+    width:14px; height:14px; border:2px solid #b9c1d0; border-radius:3px;
+  }
+  .tag{
+    display:inline-block; font-size:12px; padding:1px 8px; border-radius:20px;
+    background:var(--soft); color:var(--brand); margin-left:6px; vertical-align:2px;
+  }
+  .tag.opt{background:#eef7f0; color:var(--ok)}
+  .steps{counter-reset:s}
+  .steps > li{list-style:none; position:relative; padding-left:38px; margin:16px 0}
+  .steps > li::before{
+    counter-increment:s; content:counter(s);
+    position:absolute; left:0; top:1px; width:26px; height:26px; line-height:26px;
+    border-radius:50%; background:#e8eeff; color:var(--brand);
+    text-align:center; font-size:13px; font-weight:600;
+  }
+  .foot{margin-top:56px; padding-top:18px; border-top:1px solid var(--line); color:var(--sub); font-size:13px}
+  @media print{
+    body{background:#fff}
+    .page{box-shadow:none; margin:0; padding:0 8mm; max-width:none}
+    h2{page-break-after:avoid}
+    pre,table,.tip,.warn{page-break-inside:avoid}
+  }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <h1>电脑助手 · 完整使用指引</h1>
+  <p class="lead">在飞书里指挥自己电脑上的 AI。这份文件把所有需要人手动做的事都列出来了，照着做即可。</p>
+
+  <div class="tip">
+    <b>这份程序是干什么的</b>
+    它跑在你自己的 Windows 电脑上，通过飞书和你对话。你在手机上发一句话，它在电脑上真的把事做完——搜网页、读文件、操作软件、录制回放鼠标动作、分析视频——然后把结果发回你手机。
+  </div>
+
+  <h3>开始之前，准备好这些</h3>
+  <ul class="check">
+    <li>一台 Windows 10 / 11 电脑，能上网，全程开着不关机</li>
+    <li>一个飞书账号（个人版也能用）</li>
+    <li>一个 DeepSeek 账号，充值 10 元起（按用量扣，日常够用很久）</li>
+    <li>大约 20 分钟时间</li>
+  </ul>
+
+  <div class="warn">
+    <b>唯一无法代劳的一步</b>
+    创建飞书应用必须用你自己的飞书账号，任何人都替不了。这一步大概 8 分钟，是本指引的重点。
+  </div>
+
+  <h2><span class="num">1</span>创建飞书应用</h2>
+
+  <p>整个流程分成七小步。中途不要关浏览器标签页，最后一步没做等于白做。</p>
+
+  <ol class="steps">
+    <li>
+      <b>打开开发者后台，创建应用</b><br>
+      浏览器访问 <code>open.feishu.cn</code>，右上角「开发者后台」。进去后点「创建企业自建应用」，名字随便填，比如「我的电脑助手」。
+    </li>
+    <li>
+      <b>抄下两串凭证</b><br>
+      应用创建好会停在「凭证与基础信息」页。这里有 <code>App ID</code>（<code>cli_</code> 开头）和 <code>App Secret</code>，复制到记事本里备用。
+    </li>
+    <li>
+      <b>开启机器人能力</b><br>
+      左侧菜单「添加应用能力」→ 找到「机器人」→ 点「添加」。不加这一步，它没法在飞书里收发消息。
+    </li>
+    <li>
+      <b>开通四个权限</b><br>
+      左侧「权限管理」，搜索并勾选下面四个，然后点右上角「批量开通」：
+      <table>
+        <tr><th>权限码</th><th>作用</th></tr>
+        <tr><td><code>im:message</code></td><td>读到你发的消息</td></tr>
+        <tr><td><code>im:message:send_as_bot</code></td><td>以机器人身份回复你</td></tr>
+        <tr><td><code>im:resource:upload</code></td><td>上传你索要的文件</td></tr>
+        <tr><td><code>im:resource</code></td><td>读你发来的图片和文件</td></tr>
+      </table>
+    </li>
+    <li>
+      <b>配置事件订阅</b><br>
+      左侧「事件与回调」：
+      <ul>
+        <li>订阅方式选「<b>使用长连接接收事件</b>」（不要选 webhook，本程序没有公网地址）</li>
+        <li>点「添加事件」，搜索并添加 <code>接收消息 v1.0</code>，事件码是 <code>im.message.receive_v1</code></li>
+      </ul>
+    </li>
+    <li>
+      <b>发布版本</b><span class="tag">最容易漏</span><br>
+      左侧「版本管理与发布」→「创建版本」，版本号填 <code>1.0.0</code>，可用范围选「仅自己」或指定人员 → 提交。
+      <b>状态变成「已发布」才算生效</b>，否则机器人收不到任何消息。
+    </li>
+    <li>
+      <b>在飞书里找到它</b><br>
+      打开飞书，顶部搜索框搜你起的应用名，点进去就是对话窗口。先别说话，等程序装好。
+    </li>
+  </ol>
+
+  <h2><span class="num">2</span>获取 DeepSeek API Key</h2>
+
+  <ol class="steps">
+    <li>访问 <code>platform.deepseek.com</code>，注册并登录。</li>
+    <li>左侧「充值」，充 10 元即可（按实际用量扣费，余额在「用量信息」里看）。</li>
+    <li>左侧「API keys」→「创建 API key」，名字随便填。</li>
+    <li>复制弹出的那串 <code>sk-</code> 开头的字符串。</li>
+  </ol>
+
+  <div class="warn">
+    <b>只显示一次</b>
+    这串 Key 关闭弹窗后就看不到了，务必先粘到记事本。丢了只能删掉重建。
+  </div>
+
+  <h2><span class="num">3</span>一键安装</h2>
+
+  <p>把压缩包解压到一个固定位置，比如 <code>D:\电脑助手</code>。不要放在桌面或下载文件夹里，以后容易被清理。</p>
+
+  <ol class="steps">
+    <li>
+      <b>双击 <code>一键安装.bat</code></b><br>
+      它会自动完成四件事：
+      <ul>
+        <li>检查 Python，没有就自动下载安装（2~5 分钟）</li>
+        <li>安装所有依赖库（自动换源，失败会重试）</li>
+        <li>引导你填三个值</li>
+        <li>自检可选组件，提示缺什么</li>
+      </ul>
+    </li>
+    <li>
+      <b>按提示填三个值</b><br>
+      依次粘贴：飞书 App ID、飞书 App Secret、DeepSeek API Key。「工作目录」直接回车用默认值，「SearXNG 地址」直接回车跳过。
+    </li>
+    <li>
+      <b>看到「安装完成」就关掉窗口</b>
+    </li>
+  </ol>
+
+  <div class="tip">
+    <b>如果黑窗口一闪就消失</b>
+    说明脚本报错后立刻退出了。在文件夹空白处按住 <code>Shift</code> 右键 →「在此处打开 PowerShell 窗口」，输入 <code>.\一键安装.bat</code> 回车，这样能看到完整报错。
+  </div>
+
+  <h2><span class="num">4</span>启动与验证</h2>
+
+  <ol class="steps">
+    <li><b>双击 <code>start.bat</code></b>，会出现一个黑色窗口。</li>
+    <li>
+      <b>确认这三行都正常</b>
+      <pre>MCP 插件：
+  √ video：4 个工具
+正在连接飞书长连接…</pre>
+      第一行是视频理解插件加载成功，第三行是连上飞书。
+    </li>
+    <li>
+      <b>去飞书发一句话</b><br>
+      在机器人对话窗口发「你好」。能回复就说明整条链路通了。
+    </li>
+  </ol>
+
+  <div class="warn">
+    <b>黑窗口不能关</b>
+    关掉窗口 = 机器人下线。可以最小化。想开机自动运行，见下一节。
+  </div>
+
+  <h3>验证搜索功能</h3>
+  <p>发一句「帮我搜一下最近有什么好用的开源笔记软件」。正常会返回带 <code>【SearXNG】</code> 或 <code>【网页】</code> 标记的结果列表。</p>
+
+  <h2><span class="num">5</span>可选组件<span class="tag opt">装了更好用</span></h2>
+
+  <table>
+    <tr><th>组件</th><th>作用</th><th>怎么装</th></tr>
+    <tr>
+      <td>FFmpeg</td>
+      <td>让它能看懂视频内容（转写语音、抽帧）</td>
+      <td>命令行执行 <code>winget install Gyan.FFmpeg</code></td>
+    </tr>
+    <tr>
+      <td>Docker Desktop</td>
+      <td>本地跑 SearXNG 搜索，不依赖第三方接口</td>
+      <td>装完后双击 <code>启动搜索服务.bat</code>，再在 <code>.env</code> 里填 <code>SEARXNG_URL=http://127.0.0.1:8888</code></td>
+    </tr>
+    <tr>
+      <td>开机自启</td>
+      <td>电脑重启后自动恢复，不用手动点</td>
+      <td>双击 <code>设置开机自启.bat</code>（需要管理员权限）</td>
+    </tr>
+  </table>
+
+  <div class="tip">
+    <b>没装 Docker 也没关系</b>
+    程序会自动用必应搜索，功能不受影响，只是少一个搜索来源。
+  </div>
+
+  <h2><span class="num">6</span>安全机制</h2>
+
+  <p>它能在你电脑上执行操作，所以有三道闸。理解这三条，用起来才放心。</p>
+
+  <h3>接管模式：默认不能动鼠标键盘</h3>
+  <p>刚启动时，它<b>只能读写文件和执行命令，不能操作鼠标键盘</b>。要让它动手，得先发 <code>/接管</code>。</p>
+  <table>
+    <tr><th>操作</th><th>说明</th></tr>
+    <tr><td>发 <code>/接管</code></td><td>开启。本次运行有效，重启后需重新开</td></tr>
+    <tr><td>发 <code>/释放</code></td><td>随时收回控制权</td></tr>
+    <tr><td>鼠标甩到屏幕左上角</td><td>强制中止，紧急情况下用</td></tr>
+  </table>
+
+  <h3>危险命令确认</h3>
+  <p>删除文件、改注册表、格式化这类命令，它不会直接执行，会先在飞书问你：</p>
+  <pre>⚠️ 这条命令有风险，需要你确认
+原因：删除目录内的多个文件
+命令：del /s /q D:\temp\*
+
+回复 1 允许执行，回复 2 取消（180 秒内有效）</pre>
+  <p>回 <code>1</code> 放行，回 <code>2</code> 拦下。不回复则超时自动取消。</p>
+
+  <h3>文件访问范围</h3>
+  <p>默认只能读写工作目录（安装时设定的那个文件夹）。要放开别的目录，编辑 <code>.env</code> 里的这一行，多个目录用分号隔开：</p>
+  <pre>ALLOWED_DIRS=D:\我的文档;E:\项目</pre>
+
+  <h2><span class="num">7</span>命令速查</h2>
+
+  <table>
+    <tr><th>发这个</th><th>会发生什么</th></tr>
+    <tr><td><code>/接管</code></td><td>允许操作鼠标键盘</td></tr>
+    <tr><td><code>/释放</code></td><td>收回鼠标键盘权限</td></tr>
+    <tr><td><code>/自检</code></td><td>检查网络、模型接口、代理线路，连不上时先发这个</td></tr>
+    <tr><td><code>/录制 签到流程</code></td><td>开始录制你的鼠标键盘操作</td></tr>
+    <tr><td><code>/停止</code></td><td>结束录制并保存</td></tr>
+    <tr><td><code>/脚本</code></td><td>查看已录制的脚本和各自的步数</td></tr>
+    <tr><td><code>/插件</code></td><td>查看已加载的插件和工具</td></tr>
+    <tr><td><code>/插件重载</code></td><td>改了插件代码后重新加载</td></tr>
+    <tr><td><code>/我是谁</code></td><td>查看自己的 open_id（配置权限白名单时用）</td></tr>
+  </table>
+
+  <h3>录制回放怎么用</h3>
+  <ol>
+    <li>发 <code>/录制 每日签到</code>，然后正常操作一遍（只有开头的操作会被录，别急）</li>
+    <li>做完发 <code>/停止</code></li>
+    <li>以后说「跑一下 每日签到」即可</li>
+  </ol>
+  <p>回放时会逐个核对点击位置的画面。界面变了它会停下并告诉你卡在第几步，不会乱点。</p>
+
+  <h2><span class="num">8</span>定时任务</h2>
+
+  <p>程序目录下的 <code>定时任务.json</code>，用记事本编辑。例如每天早八点自动签到：</p>
+  <pre>{
+  "tasks": [
+    {
+      "time": "08:00",
+      "prompt": "打开游戏并完成每日签到，完成后简短告诉我结果",
+      "takeover": true,
+      "days": [1, 2, 3, 4, 5, 6, 7]
+    }
+  ]
+}</pre>
+
+  <table>
+    <tr><th>字段</th><th>说明</th></tr>
+    <tr><td><code>time</code></td><td>24 小时制，如 <code>"08:00"</code></td></tr>
+    <tr><td><code>prompt</code></td><td>交给 AI 做的事，用自然语言写</td></tr>
+    <tr><td><code>takeover</code></td><td>是否允许动鼠标键盘，填 <code>true</code></td></tr>
+    <tr><td><code>days</code></td><td>星期几执行，1 是周一，7 是周日</td></tr>
+  </table>
+
+  <p>改完保存即可，<b>不用重启</b>，程序每 20 秒重新读一次文件。</p>
+
+  <h2><span class="num">9</span>出问题了</h2>
+
+  <table>
+    <tr><th>症状</th><th>原因和解法</th></tr>
+    <tr>
+      <td>飞书里搜不到机器人</td>
+      <td>版本没发布。回开发者后台确认状态是「已发布」</td>
+    </tr>
+    <tr>
+      <td>发消息完全没反应，窗口在跑</td>
+      <td>事件订阅没配好。确认订阅方式是「长连接」，且加了 <code>im.message.receive_v1</code></td>
+    </tr>
+    <tr>
+      <td>发图片或文件报 Access denied</td>
+      <td>少了 <code>im:resource:upload</code>。开完权限必须<b>重新发布版本</b>，再重启程序</td>
+    </tr>
+    <tr>
+      <td>模型接口连不上</td>
+      <td>发 <code>/自检</code>，它会列出 DNS、直连、代理三项结果，直接告诉你是哪一环断的</td>
+    </tr>
+    <tr>
+      <td>说鼠标点不动</td>
+      <td>没开接管模式。先发 <code>/接管</code></td>
+    </tr>
+    <tr>
+      <td>MCP 插件显示 × 启动失败</td>
+      <td>发 <code>/插件</code> 看报错。常见是缺 <code>mcp</code> 库，重跑 <code>一键安装.bat</code> 即可</td>
+    </tr>
+    <tr>
+      <td>双击 bat 一闪就没了</td>
+      <td>按住 Shift 右键 →「在此处打开 PowerShell 窗口」，手动执行看报错</td>
+    </tr>
+    <tr>
+      <td>它说某个文件不存在，但明明有</td>
+      <td>可能不在允许目录里。把路径加进 <code>.env</code> 的 <code>ALLOWED_DIRS</code>，或直接告诉它完整路径</td>
+    </tr>
+    <tr>
+      <td>回复很慢</td>
+      <td>前一个任务还在跑。等当前任务结束，会明确提示你在排队</td>
+    </tr>
+    <tr>
+      <td>想让它同时做多件事</td>
+      <td>说「这个可以并行吗」。它会先问你同不同意，回 <code>1</code> 允许，回 <code>2</code> 它自己按顺序做</td>
+    </tr>
+  </table>
+
+  <div class="tip">
+    <b>排查前先看日志</b>
+    程序目录下的 <code>运行日志.txt</code> 记录了所有操作和报错。出问题时直接把这个文件发出去，比截图有用得多。
+  </div>
+
+  <h2><span class="num">10</span>更新与卸载</h2>
+
+  <h3>更新</h3>
+  <ol>
+    <li>把新的压缩包下载到桌面或下载文件夹，<b>不要改文件名</b></li>
+    <li>双击程序目录里的 <code>更新.bat</code></li>
+    <li>关掉黑窗口，重新双击 <code>start.bat</code></li>
+  </ol>
+  <p><code>.env</code>（你的密钥和配置）和 <code>mcp.json</code> 永远不会被覆盖。</p>
+
+  <h3>卸载</h3>
+  <ol>
+    <li>先双击 <code>取消开机自启.bat</code>（如果开过）</li>
+    <li>关掉黑窗口</li>
+    <li>整个文件夹删掉即可。程序不写注册表，不留后台服务</li>
+    <li>飞书里把那个应用删掉，或搁置不用</li>
+  </ol>
+
+  <h2><span class="num">11</span>费用大概多少</h2>
+
+  <p>按实际调用量扣费，没有月费。参考量级：</p>
+  <table>
+    <tr><th>使用强度</th><th>每天大约</th></tr>
+    <tr><td>偶尔问几句、查查资料</td><td>几分钱</td></tr>
+    <tr><td>每天让它做几个任务（搜索、整理、截图）</td><td>两三毛</td></tr>
+    <tr><td>大量自动化 + 视频分析 + 并行</td><td>一两块</td></tr>
+  </table>
+  <p>余额在 <code>platform.deepseek.com</code> 的「用量信息」里随时能看。用完会直接报错，不会偷偷扣成负数。</p>
+
+  <div class="foot">
+    这份指引对应程序版本 v1。遇到没写到的情况，把 <code>运行日志.txt</code> 和截图一起发出来即可定位。
+  </div>
+
+</div>
+</body>
+</html>
