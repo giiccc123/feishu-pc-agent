@@ -142,6 +142,20 @@ def _import_ok() -> tuple[bool, str]:
     return False, detail[:160]
 
 
+def _prune_backups(keep: int = 3) -> None:
+    """备份只保留最近几次，不然每次更新都多占一份程序体积。"""
+    root = ROOT / ".backup"
+    if not root.is_dir():
+        return
+    folders = sorted(
+        (item for item in root.iterdir() if item.is_dir()),
+        key=lambda item: item.name,
+        reverse=True,
+    )
+    for old in folders[keep:]:
+        shutil.rmtree(old, ignore_errors=True)
+
+
 def _rollback(backup: Path) -> None:
     if not backup.is_dir():
         return
@@ -214,6 +228,7 @@ def apply_package(archive: Path, log=print) -> tuple[bool, str]:
         return False, f"新代码跑不起来（{detail}），已自动回滚到原来的版本。"
 
     new_version = _current_version()
+    _prune_backups()
     lines = [
         f"已更新 {replaced} 个文件（备份 {backed} 个到 .backup/{stamp}）",
         f"版本：{old_version} → {new_version}",

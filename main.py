@@ -557,7 +557,7 @@ def _run_update_task(chat_id: str, message_id: str, path: str) -> None:
             _reply(message_id, "好的，没有更新。")
             return
 
-        _reply(message_id, "开始更新，大概十几秒…")
+        _reply(message_id, "开始更新，通常十几秒；需要补依赖时会久一点…")
         ok, message = update.apply_package(Path(path))
         if not ok:
             _reply(message_id, f"更新失败：{message}")
@@ -580,7 +580,22 @@ def _restart_self() -> None:
     if os.name != "nt":
         print("[更新] 非 Windows，跳过自动重启")
         return
-    bat = Path(__file__).with_name("_restart.bat")
+
+    root = Path(__file__).resolve().parent
+    starter = root / "start.bat"
+    if not starter.exists():
+        print("[更新] 没找到 start.bat，跳过自动重启")
+        return
+
+    # 留个记号：新进程起来后会据此回一条「更新完成」
+    try:
+        (root / ".restart_pending").write_text(
+            (root / "VERSION").read_text(encoding="utf-8").strip(), encoding="utf-8"
+        )
+    except Exception:
+        pass
+
+    bat = root / "_restart.bat"
     bat.write_text(
         "@echo off\r\n"
         "timeout /t 3 >nul\r\n"
@@ -591,7 +606,7 @@ def _restart_self() -> None:
     try:
         subprocess.Popen(
             ["cmd", "/c", "start", "", str(bat)],
-            cwd=str(Path(__file__).resolve().parent),
+            cwd=str(root),
             creationflags=0x00000010,  # CREATE_NEW_CONSOLE
         )
     except Exception as exc:
@@ -600,6 +615,31 @@ def _restart_self() -> None:
     print("[更新] 已安排重启")
     time.sleep(1)
     os._exit(0)
+
+
+def _notify_restarted() -> None:
+    """重启后主动告诉用户一声，否则人不在电脑前不知道成没成。"""
+    marker = Path(__file__).with_name(".restart_pending")
+    if not marker.exists():
+        return
+    try:
+        version = marker.read_text(encoding="utf-8").strip()
+    except Exception:
+        version = ""
+    try:
+        marker.unlink()
+    except Exception:
+        pass
+
+    chat_id = _known_chat()
+    if not chat_id:
+        return
+    text = f"更新完成，程序已重启（版本 {version or '未知'}）。"
+    try:
+        _send(chat_id, text)
+        print(f"[更新] 已通知会话：{text}")
+    except Exception as exc:
+        print(f"[更新] 通知失败：{exc}")
 
 
 def _handle_pending(chat_id: str, message_id: str, text: str) -> bool:
@@ -735,6 +775,13 @@ def _handle_event(data: P2ImMessageReceiveV1) -> None:
 
         # 发来的是本程序的更新包：不问 AI，直接走自更新流程
         if update.package_info(Path(path)):
+            if not _allowed(_sender_open_id(data)):
+                _reply(
+                    message.message_id,
+                    "更新程序需要管理员权限。把你的 ID 发给管理员开通：\n"
+                    + _sender_open_id(data),
+                )
+                return
             _executor.submit(_run_update_task, event.message.chat_id, message.message_id, path)
             return
 
@@ -1008,6 +1055,7 @@ def main() -> None:
         event_handler=event_handler,
         log_level=lark.LogLevel.INFO,
     )
+    _notify_restarted()
     ws_client.start()
 
 
