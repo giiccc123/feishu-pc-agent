@@ -247,7 +247,11 @@ def _ask_model(messages: list[dict], attempts: int = 3):
             if attempt == attempts - 1:
                 raise
             wait = 3 * (attempt + 1)
-            print(f"[重试] 模型调用失败（{exc.__class__.__name__}），{wait} 秒后重试")
+            cause = exc.__cause__
+            detail = f"{exc.__class__.__name__}: {exc}"
+            if cause:
+                detail += f" ← {cause.__class__.__name__}: {cause}"
+            print(f"[重试] 模型调用失败（{detail[:200]}），{wait} 秒后重试")
             time.sleep(wait)
     raise last if last else RuntimeError("模型调用失败")
 
@@ -296,10 +300,11 @@ def handle_message(
             if _is_retryable(exc):
                 print(f"[中止] 模型接口连续失败：{exc}")
                 answer = (
-                    "模型接口连续几次连不上，我先停下了（不是你的操作问题）。\n"
-                    "常见原因：代理/VPN 把 api.deepseek.com 挡住了、网络抖动、服务繁忙。\n"
-                    "可以先关掉代理软件再发「继续」，或者在 .env 里加一行 "
-                    "LLM_NO_PROXY=1 后重启。"
+                    "**模型接口连续几次连不上，我先停下了。**\n\n"
+                    "断的是 api.deepseek.com 的对话接口——每次你发消息，"
+                    "我都要先请求它一次。这条不通，我没法思考也没法回话。\n\n"
+                    "发 `/自检` 我会把 DNS、直连、代理逐项测一遍，"
+                    "直接告诉你是哪一环断了。"
                 )
                 break
             raise

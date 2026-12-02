@@ -202,6 +202,92 @@ def _get_chat_id(message_id: str) -> str:
     return _CHAT_OF.get(message_id, "")
 
 
+def _self_check() -> str:
+    """把「模型接口到底哪一步断了」拆开检查，用户截图就能看懂。"""
+    import socket
+    import ssl
+    import urllib.error
+    import urllib.request
+    from urllib.parse import urlparse
+
+    import config
+
+    base = config.DEEPSEEK_BASE_URL.rstrip("/")
+    host = urlparse(base).hostname or "api.deepseek.com"
+    lines = [
+        f"接口：{base}",
+        f"模型：{config.DEEPSEEK_MODEL}",
+    ]
+
+    proxies = {
+        key: value
+        for key, value in os.environ.items()
+        if key.lower() in ("http_proxy", "https_proxy", "all_proxy")
+    }
+    lines.append(f"代理变量：{proxies if proxies else '无'}")
+
+    started = time.time()
+    try:
+        infos = socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
+        ips = sorted({info[4][0] for info in infos})
+        lines.append(f"DNS：{'、'.join(ips[:3])}（{int((time.time() - started) * 1000)} ms）")
+    except Exception as exc:
+        lines.append(f"DNS 解析失败：{type(exc).__name__} {exc}")
+        return "\n".join(lines)
+
+    started = time.time()
+    tcp_ok = True
+    try:
+        with socket.create_connection((host, 443), timeout=6):
+            pass
+        lines.append(f"直连 TCP 443：通（{int((time.time() - started) * 1000)} ms）")
+    except Exception as exc:
+        tcp_ok = False
+        lines.append(f"直连 TCP 443：连不上（{type(exc).__name__}）")
+
+    if tcp_ok:
+        started = time.time()
+        try:
+            context = ssl.create_default_context()
+            with socket.create_connection((host, 443), timeout=6) as sock:
+                with context.wrap_socket(sock, server_hostname=host):
+                    pass
+            lines.append(f"TLS 握手：正常（{int((time.time() - started) * 1000)} ms）")
+        except Exception as exc:
+            lines.append(f"TLS 握手失败：{type(exc).__name__}")
+            lines.append("  多半是代理软件在做证书拦截")
+
+    def probe(opener, label: str) -> int:
+        started = time.time()
+        try:
+            resp = opener.open(urllib.request.Request(base + "/", method="GET"), timeout=10)
+            code = resp.status
+        except urllib.error.HTTPError as exc:
+            code = exc.code
+        except Exception as exc:
+            lines.append(f"{label}：失败（{type(exc).__name__}）")
+            return 0
+        lines.append(f"{label}：HTTP {code}（{int((time.time() - started) * 1000)} ms）")
+        return code
+
+    direct_code = probe(
+        urllib.request.build_opener(urllib.request.ProxyHandler({})), "直连 HTTPS"
+    )
+    proxy_code = 0
+    if proxies:
+        proxy_code = probe(urllib.request.build_opener(), "走代理 HTTPS")
+
+    good = (200, 401, 403, 404)
+    lines.append("")
+    if direct_code in good:
+        lines.append("结论：直连是通的。还报错就是调用那一刻断网，或模型名被拒。")
+    elif proxy_code in good:
+        lines.append("结论：必须走代理才通。把 .env 里 LLM_NO_PROXY 留空，然后重启程序。")
+    else:
+        lines.append("结论：两条路都不通。先确认这台机器能不能上外网。")
+    return "\n".join(lines)
+
+
 def _extract_text(content: str) -> str:
     try:
         raw = json.loads(content).get("text", "")
@@ -558,6 +644,11 @@ def _handle_event(data: P2ImMessageReceiveV1) -> None:
 
     if text in {"/我是谁", "/id", "/whoami"}:
         _reply(message.message_id, f"你的 open_id：{open_id}")
+        return
+
+    if text in {"/自检", "/检查", "/selfcheck"}:
+        print("[自检] 开始检查模型接口")
+        _reply(message.message_id, "**模型接口自检**\n\n" + _self_check())
         return
 
     if not _allowed(open_id):
