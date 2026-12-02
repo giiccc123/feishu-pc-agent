@@ -459,6 +459,14 @@ docker start searxng</pre>
       <td>可能不在允许目录里。把路径加进 <code>.env</code> 的 <code>ALLOWED_DIRS</code>，或直接告诉它完整路径</td>
     </tr>
     <tr>
+      <td>程序说没有 FFmpeg，但明明装好了</td>
+      <td>插件是独立进程，读的是启动时的 PATH。装完 FFmpeg 必须<b>重启程序</b>；还不行就跑一次 <code>修复环境变量.bat</code></td>
+    </tr>
+    <tr>
+      <td>双击 <code>修复环境变量.bat</code></td>
+      <td>如果 PATH 被程序改坏了（重复项、混入系统目录），会自动清理干净，改之前先备份到桌面</td>
+    </tr>
+    <tr>
       <td>回复很慢</td>
       <td>前一个任务还在跑。等当前任务结束，会明确提示你在排队</td>
     </tr>
