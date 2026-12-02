@@ -46,6 +46,10 @@ class _Server:
         self.ready = threading.Event()
         self.stop_event = None
         self.task = None
+        self.restarts = 0
+        self.restarting = False
+
+    MAX_RESTARTS = 3
 
 
 class McpManager:
@@ -152,6 +156,9 @@ class McpManager:
         if server is None:
             return f"插件服务 {server_name} 不存在（可能没启动成功）"
         if server.session is None:
+            # 插件进程中途崩了，这里顺手把它拉起来，不用等用户发 /插件重载
+            if self._respawn(server):
+                return f"插件 {server_name} 刚才断开了，正在重连，几秒后再调用一次就行"
             return f"插件服务 {server_name} 没连上：{server.error or '未知原因'}"
         if self._loop is None:
             return "MCP 运行环境没启动"
@@ -176,6 +183,21 @@ class McpManager:
         return body_text or "（插件没有返回内容）"
 
     # ---------- 内部 ----------
+
+    def _respawn(self, server: _Server) -> bool:
+        """插件进程掉线后重新拉起，最多 3 次，避免崩溃循环。"""
+        if self._loop is None or server.restarting:
+            return False
+        if server.restarts >= server.MAX_RESTARTS:
+            return False
+
+        server.restarting = True
+        server.restarts += 1
+        server.ready.clear()
+        server.error = ""
+        print(f"[MCP] {server.name} 掉线，第 {server.restarts} 次重连")
+        asyncio.run_coroutine_threadsafe(self._serve(server), self._loop)
+        return True
 
     async def _serve(self, server: _Server) -> None:
         from mcp import ClientSession, StdioServerParameters
@@ -229,4 +251,5 @@ class McpManager:
             server.error = _leaf_error(exc)
         finally:
             server.session = None
+            server.restarting = False
             server.ready.set()
