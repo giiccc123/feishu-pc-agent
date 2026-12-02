@@ -69,6 +69,21 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "find_files",
+            "description": "按名字找文件或文件夹。用户说某个文件/文件夹存在但你没看到时，先用这个全盘找一遍，不要直接回答没有。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "keyword": {"type": "string", "description": "文件名或文件夹名的一部分，支持中文"},
+                    "root": {"type": "string", "description": "从哪个目录开始找，默认搜工作目录、桌面、下载、文档"},
+                },
+                "required": ["keyword"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "list_files",
             "description": "列出某个文件夹里的文件和子目录。可以传相对工作目录的路径，也可以传允许目录内的绝对路径。",
             "parameters": {
@@ -501,6 +516,56 @@ def _decode(data: bytes) -> str:
         except (UnicodeDecodeError, LookupError):
             continue
     return data.decode("utf-8", errors="replace")
+
+
+def _find_files(keyword: str, root: str = "") -> str:
+    """按名字搜文件/文件夹。用户说东西在、模型却看不到时用它兜底。"""
+    keyword = (keyword or "").strip().lower()
+    if not keyword:
+        return "要给个关键词，比如「脚本」"
+
+    if root:
+        roots = [Path(root)]
+    else:
+        roots = [config.WORKSPACE]
+        roots += [Path(d) for d in config.ALLOWED_DIRS]
+        roots += [Path(__file__).resolve().parent]  # 程序自己所在的目录
+        home = Path.home()
+        roots += [home / "Desktop", home / "Downloads", home / "Documents"]
+
+    skip = {"node_modules", ".git", "__pycache__", "venv", ".venv", "AppData",
+            "Windows", "$Recycle.Bin", "ProgramData"}
+
+    hits: list[str] = []
+    for base in roots:
+        if not base.exists() or not base.is_dir():
+            continue
+        stack = [(base, 0)]
+        while stack and len(hits) < 40:
+            current, depth = stack.pop()
+            if depth > 4:
+                continue
+            try:
+                for item in current.iterdir():
+                    if item.name in skip:
+                        continue
+                    if keyword in item.name.lower():
+                        hits.append(f"{'[目录]' if item.is_dir() else '[文件]'} {item}")
+                        if len(hits) >= 40:
+                            break
+                    if item.is_dir():
+                        stack.append((item, depth + 1))
+            except (PermissionError, OSError):
+                continue
+
+    if not hits:
+        searched = "、".join(str(r) for r in roots if r.exists())
+        return f"在 {searched} 这几处（最多翻 4 层）没找到名字里带「{keyword}」的。可以给我完整路径，我用 list_files 直接看。"
+
+    header = f"找到 {len(hits)} 个："
+    if len(hits) >= 40:
+        header = "找到很多，只列前 40 个："
+    return header + "\n" + "\n".join(hits)
 
 
 def _list_files(path: str) -> str:
@@ -1867,6 +1932,8 @@ def run_tool(
         return "还没开启接管模式。请先让用户发送 /接管，再操作鼠标键盘。"
 
     try:
+        if name == "find_files":
+            return _find_files(args["keyword"], args.get("root", ""))
         if name == "list_files":
             return _list_files(args.get("path", "."))
         if name == "read_file":
