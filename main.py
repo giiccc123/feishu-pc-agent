@@ -48,6 +48,7 @@ _takeover: set[str] = set()
 
 # 正在录制的脚本
 _recorder: Optional[Recorder] = None
+_TOKEN_HINT_SHOWN = False
 APPROVE_WORDS = {"1", "y", "yes", "ok", "好", "可以", "行", "允许", "同意", "确认", "执行"}
 DENY_WORDS = {"2", "n", "no", "不", "不行", "不要", "拒绝", "取消", "算了", "停"}
 
@@ -328,15 +329,54 @@ def _send_message(chat_id: str, msg_type: str, content: dict) -> str:
         .content(json.dumps(content, ensure_ascii=False))
         .build()
     )
-    sent = client.im.v1.message.create(
-        CreateMessageRequest.builder()
-        .receive_id_type("chat_id")
-        .request_body(body)
-        .build()
-    )
+    try:
+        sent = client.im.v1.message.create(
+            CreateMessageRequest.builder()
+            .receive_id_type("chat_id")
+            .request_body(body)
+            .build()
+        )
+    except Exception as exc:
+        code = getattr(getattr(exc, "code", None), "value", None) or getattr(exc, "code", "")
+        text = str(exc)
+        if "21001" in text or str(code) == "21001":
+            _token_denied_hint()
+            return "21001"
+        raise
     if not sent.success():
         return _scope_hint(sent)
     return ""
+
+
+def _token_denied_hint() -> None:
+    """21001 只在控制台提示一次，避免每发一条消息就刷屏。"""
+    global _TOKEN_HINT_SHOWN
+    if _TOKEN_HINT_SHOWN:
+        return
+    _TOKEN_HINT_SHOWN = True
+    print()
+    print("=" * 58)
+    print(" 飞书拒绝了这个应用的访问（错误码 21001）")
+    print("=" * 58)
+    print("现象：长连接是通的、消息也收到了，但「发消息」被平台策略拦住。")
+    print("说明 App ID / Secret 没填错，问题出在应用本身的状态或账号主体。")
+    print()
+    print("按这个顺序查，多数在第一条就解决：")
+    print("  1. 应用有没有真正「发布上线」")
+    print("     开发者后台 → 版本管理与发布 → 状态必须是「已发布」")
+    print("     只创建不发布，长连接能收消息，但调用接口会被拒。")
+    print("  2. 应用是不是「已停用」")
+    print("     开发者后台首页 → 应用卡片右上角，停用就点启用。")
+    print("  3. 四个权限是否开通后重新发布过")
+    print("     im:message / im:message:send_as_bot / im:resource / im:resource:upload")
+    print("     权限改完必须重新发布一个新版本，旧版本不生效。")
+    print("  4. 账号主体或企业管控")
+    print("     飞书「个人版」对自建应用有平台策略限制，典型表现就是 21001；")
+    print("     企业管理员也可能限制了自建应用的可调用范围。")
+    print()
+    print("想看机器判断：双击程序目录里的「检查配置.bat」，把输出发出来。")
+    print("=" * 58)
+    print()
 
 
 def _upload_file(chat_id: str, path: str) -> str:
