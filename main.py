@@ -469,7 +469,13 @@ def _ask_approval(chat_id: str, message_id: str):
 def _run_task(chat_id: str, message_id: str, text: str) -> None:
     approve = _ask_approval(chat_id, message_id)
     print(f"[执行] {text[:50]}")
-    with _task_lock:
+    # 同一时间只跑一个任务：鼠标键盘是全局资源，两个任务交叉操作必然乱。
+    # 等锁超过 1 秒说明前面有长任务（比如插件在转写视频），得告诉用户在排队。
+    if not _task_lock.acquire(timeout=1.0):
+        print("[排队] 前一个任务还没结束")
+        _reply(message_id, "前面还有任务在跑（可能在处理视频或执行长命令），我排着队，完了立刻接着做。")
+        _task_lock.acquire()
+    try:
         set_file_sender(lambda path: _upload_file(chat_id, path))
         try:
             answer = handle_message(
@@ -480,6 +486,8 @@ def _run_task(chat_id: str, message_id: str, text: str) -> None:
             answer = f"执行出错：{exc}"
         finally:
             set_file_sender(None)
+    finally:
+        _task_lock.release()
     print(f"[回复] {answer[:80]}")
     _reply(message_id, answer)
 
