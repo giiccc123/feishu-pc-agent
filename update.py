@@ -29,10 +29,20 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         with zipfile.ZipFile(archive) as zf:
             zf.extractall(tmp)
+
+        # 压缩包里的顶层文件夹可能叫 feishu-pc-agent，也可能被改名成「电脑助手」，
+        # 这里按内容找：谁下面有 main.py，谁就是程序目录。
         source = Path(tmp) / "feishu-pc-agent"
         if not source.is_dir():
-            print("压缩包结构不对，里面没有 feishu-pc-agent 文件夹。")
-            return
+            candidates = [
+                item
+                for item in Path(tmp).iterdir()
+                if item.is_dir() and (item / "main.py").exists()
+            ]
+            if not candidates:
+                print("压缩包结构不对，里面没找到 main.py。")
+                return
+            source = candidates[0]
 
         count = 0
         for item in source.rglob("*"):
