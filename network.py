@@ -23,6 +23,15 @@ def proxy_on() -> bool:
     return any(key in found for key in ("http", "https", "all"))
 
 
+def proxy_url() -> str:
+    """当前代理地址，没有就返回空串。每次调用都重新读，能反映中途开关。"""
+    found = proxies()
+    for key in ("https", "http", "all"):
+        if found.get(key):
+            return found[key]
+    return ""
+
+
 def describe_proxy() -> str:
     found = proxies()
     for key in ("https", "http", "all"):

@@ -40,19 +40,70 @@ def _system_proxy() -> str:
         return "未知"
 
 
-# 两套连接方式：直连、跟随系统代理。
-# DeepSeek 在国内直连最快；开着代理时反而可能被送去国外节点，所以直连优先。
-_direct_client = _make_client(ignore_proxy=True)
-_system_client = _make_client(ignore_proxy=False)
-client = _direct_client
+def _make_proxy_client(url: str) -> OpenAI:
+    """显式指定代理地址，不依赖环境变量。
+
+    环境变量是进程启动时定死的，用户中途开关代理软件改不了它；
+    而注册表每次都读得到，所以这里用探测到的地址自己建 client。
+    """
+    import httpx
+
+    return OpenAI(
+        api_key=config.DEEPSEEK_API_KEY,
+        base_url=config.DEEPSEEK_BASE_URL,
+        timeout=float(config.MODEL_TIMEOUT),
+        max_retries=0,
+        http_client=httpx.Client(
+            trust_env=False, proxy=url, timeout=float(config.MODEL_TIMEOUT)
+        ),
+    )
 
 
-def _client_order() -> list[OpenAI]:
-    if config.LLM_NO_PROXY:
-        return [_direct_client]
-    if _system_proxy().startswith("开"):
-        return [_direct_client, _system_client]
-    return [_system_client]
+_CLIENTS: dict[str, OpenAI] = {}
+_last_good: str = ""
+
+
+def _client(route: str) -> OpenAI:
+    """route: 'direct' 或 'proxy'。按代理地址做缓存键，切换代理后自动重建。"""
+    if route == "direct":
+        key = "direct"
+    else:
+        try:
+            import network
+
+            key = f"proxy:{network.proxy_url()}"
+        except Exception:
+            key = "proxy:"
+
+    cached = _CLIENTS.get(key)
+    if cached is not None:
+        return cached
+
+    built = _make_client(ignore_proxy=True) if route == "direct" else _make_proxy_client(key[6:])
+    _CLIENTS[key] = built
+    # 代理地址变了，旧的代理连接作废
+    for old in [k for k in _CLIENTS if k.startswith("proxy:") and k != key]:
+        _CLIENTS.pop(old, None)
+    return built
+
+
+def _routes() -> list[str]:
+    """可用线路。开了代理就两条都能试，没开就只有直连。
+
+    上次成功的线路排最前，省掉一次失败等待。
+    """
+    try:
+        import network
+
+        has_proxy = bool(network.proxy_url())
+    except Exception:
+        has_proxy = False
+
+    routes = ["direct"] + (["proxy"] if has_proxy else [])
+    if _last_good in routes:
+        routes.remove(_last_good)
+        routes.insert(0, _last_good)
+    return routes
 
 
 SYSTEM_PROMPT = f"""你运行在用户自己的 Windows 电脑上。用户通过飞书手机端发消息，你要在他电脑上把事做完再回复。
@@ -225,33 +276,39 @@ def _is_retryable(exc: Exception) -> bool:
 
 
 def _ask_model(messages: list[dict], attempts: int = 3):
-    """调用模型，失败自动重试并在「直连 / 代理」之间换一次。
+    """调用模型，失败就在「直连 / 代理」之间换一条再试。
 
-    开着代理时先走直连（国内接口更快），连不上再退回代理；
-    直连失败而代理能用时，说明这台机器必须挂代理。
+    两条线路每轮都重新判断，用户中途开关代理，下一次调用就能跟上，不用重启。
     """
+    global _last_good
+
     last: Optional[Exception] = None
-    order = _client_order()
+    routes = _routes()
     index = 0
     for attempt in range(attempts):
+        route = routes[index]
         try:
-            return order[index].chat.completions.create(
+            response = _client(route).chat.completions.create(
                 model=config.VISION_MODEL if _has_image(messages) else config.DEEPSEEK_MODEL,
                 messages=messages,
                 tools=all_tools(),
                 tool_choice="auto",
                 temperature=0.2,
             )
+            if _last_good != route:
+                print(f"[线路] 走{'直连' if route == 'direct' else '代理'}成功")
+                _last_good = route
+            return response
         except Exception as exc:
             if _is_context_error(exc):
                 raise
             if not _is_retryable(exc):
                 raise
             last = exc
-            if index + 1 < len(order):
+            if index + 1 < len(routes):
                 index += 1
-                label = "代理" if index == 1 else "直连"
-                print(f"[重试] 改用{label}线路再试一次")
+                nxt = "直连" if routes[index] == "direct" else "代理"
+                print(f"[重试] 换{nxt}线路再试")
                 time.sleep(1)
                 continue
             if attempt == attempts - 1:
