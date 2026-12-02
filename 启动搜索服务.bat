@@ -45,10 +45,17 @@ timeout /t 10 >nul
 start "" http://127.0.0.1:8888
 
 echo.
-echo 浏览器打开 http://127.0.0.1:8888 能搜出东西，就说明成功了。
+echo 正在把搜索结果接进程序（会先验证接口，再写 .env）...
 echo.
-echo 最后一步，在 .env 里加这一行，然后重启程序：
-echo     SEARXNG_URL=http://127.0.0.1:8888
+where python >nul 2>&1
+if errorlevel 1 (
+    echo 没找到 python 命令，无法自动接线。
+    echo 手动在 .env 里加这一行，然后重启程序：
+    echo     SEARXNG_URL=http://127.0.0.1:8888
+    pause
+    exit /b
+)
+python setup_search.py
 echo.
 echo 停止服务：docker stop searxng
 echo 开机自启：脚本已设置 --restart unless-stopped，Docker 一启动它就起来

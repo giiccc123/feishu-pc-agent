@@ -231,8 +231,8 @@
     </tr>
     <tr>
       <td>Docker Desktop</td>
-      <td>本地跑 SearXNG 搜索，不依赖第三方接口</td>
-      <td>装完后双击 <code>启动搜索服务.bat</code>，再在 <code>.env</code> 里填 <code>SEARXNG_URL=http://127.0.0.1:8888</code></td>
+      <td>本地跑 SearXNG 搜索，聚合多个引擎</td>
+      <td>装完后双击 <code>启动搜索服务.bat</code>，会自动接线，详见第 6 章</td>
     </tr>
     <tr>
       <td>开机自启</td>
@@ -246,7 +246,110 @@
     程序会自动用必应搜索，功能不受影响，只是少一个搜索来源。
   </div>
 
-  <h2><span class="num">6</span>安全机制</h2>
+  <h2><span class="num">6</span>搜索与抓取</h2>
+
+  <p>这部分<b>装完就能用，不需要配置</b>。除非你想要更完整的搜索结果，才需要装本地搜索服务。</p>
+
+  <h3>三个搜索来源</h3>
+  <table>
+    <tr><th>来源</th><th>是否要配置</th><th>说明</th></tr>
+    <tr>
+      <td>必应搜索</td>
+      <td>不用，开箱即用</td>
+      <td>默认搜索方式，直接抓必应结果页，稳定</td>
+    </tr>
+    <tr>
+      <td>本地 SearXNG</td>
+      <td>要装 Docker</td>
+      <td>聚合 Google、必应、百度等多个引擎，结果更全。装了会自动优先用它</td>
+    </tr>
+    <tr>
+      <td>专项源</td>
+      <td>不用</td>
+      <td>提到「B站/视频」自动加搜 B 站，提到「GitHub/源码」加搜仓库，提到「维基/百科」加搜维基</td>
+    </tr>
+  </table>
+
+  <h3>抓取网页</h3>
+  <p>发一个网址给它，或者让它「看看这篇文章讲了什么」，它会自动抓取正文并总结。<b>不需要任何配置。</b></p>
+  <table>
+    <tr><th>能做</th><th>做不了</th></tr>
+    <tr>
+      <td>新闻、博客、技术文档、论坛帖子的正文提取<br>去掉广告和导航栏，只留内容</td>
+      <td>需要登录才能看的页面<br>验证码拦截的站点<br>纯前端渲染、内容不在源码里的页面</td>
+    </tr>
+  </table>
+  <div class="tip">
+    <b>抓不到的时候</b>
+    它会明确告诉你抓不到，而不是编一个内容出来。这时候你可以把关键段落复制粘贴给它。
+  </div>
+
+  <h3>装本地 SearXNG<span class="tag opt">可选</span></h3>
+
+  <p>四步，大约 15 分钟。第一次要下载几百 MB 的镜像。</p>
+
+  <ol class="steps">
+    <li>
+      <b>装 Docker Desktop</b><br>
+      访问 <code>www.docker.com/products/docker-desktop</code> 下载安装。安装过程中会提示装 WSL2，点同意。
+      装完启动它，等右下角托盘的小鲸鱼图标<b>变成绿色</b>再继续。
+    </li>
+    <li>
+      <b>双击程序目录里的 <code>启动搜索服务.bat</code></b><br>
+      它会自动完成：生成配置文件、随机密钥、拉取镜像、创建容器、验证接口、把地址写进 <code>.env</code>。
+      最后会打开浏览器，能搜出东西就成了。
+    </li>
+    <li>
+      <b>关掉程序的黑窗口，重新双击 <code>start.bat</code></b><br>
+      重启后才读得到新的配置。
+    </li>
+    <li>
+      <b>验证</b><br>
+      发「帮我搜一下最近有什么好用的开源笔记软件」，结果会出现 <code>【SearXNG】</code> 标记。
+    </li>
+  </ol>
+
+  <div class="warn">
+    <b>不装也完全没问题</b>
+    没装 Docker 时，程序自动用必应搜索，功能一个不少。这只是「结果更全一点」的可选增强。
+  </div>
+
+  <h3>代理开着和关着，搜到的结果不一样</h3>
+
+  <p>这不是故障，是线路决定的：</p>
+  <table>
+    <tr><th>代理状态</th><th>哪些引擎有结果</th></tr>
+    <tr><td>关闭（国内直连）</td><td>必应、百度、B站、GitHub 正常；Google、DuckDuckGo 为空</td></tr>
+    <tr><td>开启（走国外）</td><td>全部可用；但 DeepSeek 可能变慢，程序会自动改直连</td></tr>
+  </table>
+  <p>没开代理时，结果里会注明「未开代理，只有国内引擎返回」，避免误以为搜不到东西。</p>
+
+  <h3>搜索出问题时</h3>
+  <table>
+    <tr><th>症状</th><th>解法</th></tr>
+    <tr><td>结果标记是【网页】而不是【SearXNG】</td><td>说明没接上本地服务。重跑 <code>启动搜索服务.bat</code></td></tr>
+    <tr><td>浏览器打不开 127.0.0.1:8888</td><td>Docker 没启动，或容器没跑。命令行执行 <code>docker ps</code> 确认</td></tr>
+    <tr><td>页面能搜，但程序说搜不到</td><td>JSON 接口没开。执行 <code>docker logs searxng</code> 看日志</td></tr>
+    <tr><td>提示端口被占用</td><td>8888 被别的程序占了，换个端口，同步改 <code>.env</code> 里的 <code>SEARXNG_URL</code></td></tr>
+    <tr><td>Google 结果一直是空的</td><td>没开代理，正常现象。需要 Google 结果就先开代理</td></tr>
+  </table>
+
+  <h3>常用命令</h3>
+  <pre><span class="c"># 看容器有没有在跑</span>
+docker ps
+
+<span class="c"># 看日志（起不来时用）</span>
+docker logs searxng
+
+<span class="c"># 改了配置后重启</span>
+docker restart searxng
+
+<span class="c"># 暂时停掉省内存，要用再启</span>
+docker stop searxng
+docker start searxng</pre>
+  <p>容器设了 <code>--restart unless-stopped</code>，<b>开机自动恢复</b>，平时不用管。</p>
+
+  <h2><span class="num">7</span>安全机制</h2>
 
   <p>它能在你电脑上执行操作，所以有三道闸。理解这三条，用起来才放心。</p>
 
@@ -272,7 +375,7 @@
   <p>默认只能读写工作目录（安装时设定的那个文件夹）。要放开别的目录，编辑 <code>.env</code> 里的这一行，多个目录用分号隔开：</p>
   <pre>ALLOWED_DIRS=D:\我的文档;E:\项目</pre>
 
-  <h2><span class="num">7</span>命令速查</h2>
+  <h2><span class="num">8</span>命令速查</h2>
 
   <table>
     <tr><th>发这个</th><th>会发生什么</th></tr>
@@ -295,7 +398,7 @@
   </ol>
   <p>回放时会逐个核对点击位置的画面。界面变了它会停下并告诉你卡在第几步，不会乱点。</p>
 
-  <h2><span class="num">8</span>定时任务</h2>
+  <h2><span class="num">9</span>定时任务</h2>
 
   <p>程序目录下的 <code>定时任务.json</code>，用记事本编辑。例如每天早八点自动签到：</p>
   <pre>{
@@ -319,7 +422,7 @@
 
   <p>改完保存即可，<b>不用重启</b>，程序每 20 秒重新读一次文件。</p>
 
-  <h2><span class="num">9</span>出问题了</h2>
+  <h2><span class="num">10</span>出问题了</h2>
 
   <table>
     <tr><th>症状</th><th>原因和解法</th></tr>
@@ -370,7 +473,7 @@
     程序目录下的 <code>运行日志.txt</code> 记录了所有操作和报错。出问题时直接把这个文件发出去，比截图有用得多。
   </div>
 
-  <h2><span class="num">10</span>更新与卸载</h2>
+  <h2><span class="num">11</span>更新与卸载</h2>
 
   <h3>更新</h3>
   <ol>
@@ -388,7 +491,7 @@
     <li>飞书里把那个应用删掉，或搁置不用</li>
   </ol>
 
-  <h2><span class="num">11</span>费用大概多少</h2>
+  <h2><span class="num">12</span>费用大概多少</h2>
 
   <p>按实际调用量扣费，没有月费。参考量级：</p>
   <table>
