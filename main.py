@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -24,6 +25,7 @@ from lark_oapi.api.im.v1 import (
 )
 
 import config
+import update
 from agent import handle_message, reset_history, set_parallel_asker
 from macro import Recorder, list_macros, replay
 from scheduler import Scheduler
@@ -520,6 +522,86 @@ def _run_task(chat_id: str, message_id: str, text: str) -> None:
     _reply(message_id, answer)
 
 
+def _run_update_task(chat_id: str, message_id: str, path: str) -> None:
+    """手机上发来更新包：先问一句，得到同意后替换文件并自动重启。"""
+    info = update.package_info(Path(path))
+    if not info:
+        _reply(message_id, "这个压缩包不像是本程序的更新包。")
+        return
+
+    if not _task_lock.acquire(timeout=5):
+        _reply(message_id, "手上还有任务在跑，更新先等一下，稍后我再问你要不要更新。")
+        return
+
+    try:
+        entry = {"event": threading.Event(), "allowed": False}
+        with _pending_lock:
+            _pending[chat_id] = entry
+
+        _reply(
+            message_id,
+            f"收到更新包（版本 {info['version']}，{info['files']} 个文件）。\n\n"
+            f"更新会替换程序文件，你的 .env、mcp.json、定时任务都会保留，"
+            f"改坏了会自动回滚。\n\n"
+            f"回复 1 立即更新，回复 2 取消（{config.APPROVAL_TIMEOUT} 秒内有效）",
+        )
+
+        finished = entry["event"].wait(config.APPROVAL_TIMEOUT)
+        with _pending_lock:
+            _pending.pop(chat_id, None)
+
+        if not finished:
+            _reply(message_id, "等太久了，更新已取消。")
+            return
+        if not entry["allowed"]:
+            _reply(message_id, "好的，没有更新。")
+            return
+
+        _reply(message_id, "开始更新，大概十几秒…")
+        ok, message = update.apply_package(Path(path))
+        if not ok:
+            _reply(message_id, f"更新失败：{message}")
+            return
+
+        _reply(
+            message_id,
+            f"{message}\n\n程序马上自动重启，重启后发 /自检 确认一下就好。",
+        )
+        _restart_self()
+    finally:
+        try:
+            _task_lock.release()
+        except RuntimeError:
+            pass
+
+
+def _restart_self() -> None:
+    """重启自己：起一个延迟批处理，等消息发完再拉起 start.bat。"""
+    if os.name != "nt":
+        print("[更新] 非 Windows，跳过自动重启")
+        return
+    bat = Path(__file__).with_name("_restart.bat")
+    bat.write_text(
+        "@echo off\r\n"
+        "timeout /t 3 >nul\r\n"
+        'start "" "%~dp0start.bat"\r\n'
+        'del "%~f0"\r\n',
+        encoding="gbk",
+    )
+    try:
+        subprocess.Popen(
+            ["cmd", "/c", "start", "", str(bat)],
+            cwd=str(Path(__file__).resolve().parent),
+            creationflags=0x00000010,  # CREATE_NEW_CONSOLE
+        )
+    except Exception as exc:
+        print(f"[更新] 自动重启失败，请手动重新双击 start.bat：{exc}")
+        return
+    print("[更新] 已安排重启")
+    time.sleep(1)
+    os._exit(0)
+
+
 def _handle_pending(chat_id: str, message_id: str, text: str) -> bool:
     """如果这个会话正在等确认，就把这条消息当作答复处理。"""
     with _pending_lock:
@@ -531,13 +613,13 @@ def _handle_pending(chat_id: str, message_id: str, text: str) -> bool:
     if word in APPROVE_WORDS:
         entry["allowed"] = True
         entry["event"].set()
-        _reply(message_id, "已允许，继续执行。")
+        _reply(message_id, "已允许，继续。")
     elif word in DENY_WORDS:
         entry["allowed"] = False
         entry["event"].set()
-        _reply(message_id, "已取消这条命令。")
+        _reply(message_id, "已取消。")
     else:
-        _reply(message_id, "这条命令还在等你确认：回复 1 允许执行，回复 2 取消。")
+        _reply(message_id, "还在等你确认：回复 1 允许，回复 2 取消。")
     return True
 
 
@@ -650,6 +732,12 @@ def _handle_event(data: P2ImMessageReceiveV1) -> None:
         if not path:
             _reply(message.message_id, f"这个文件我没能下载下来：{error}")
             return
+
+        # 发来的是本程序的更新包：不问 AI，直接走自更新流程
+        if update.package_info(Path(path)):
+            _executor.submit(_run_update_task, event.message.chat_id, message.message_id, path)
+            return
+
         _last_file[event.message.chat_id] = (path, time.time())
         text = (
             f"[用户发来一个文件] 已保存到：{path}\n"

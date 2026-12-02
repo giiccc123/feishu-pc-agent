@@ -500,12 +500,29 @@ docker start searxng</pre>
   <h2><span class="num">11</span>更新与卸载</h2>
 
   <h3>更新</h3>
+  <p>两种方式，效果一样。</p>
+
+  <p><b>方式一：在电脑上更新</b></p>
   <ol>
     <li>把新的压缩包下载到桌面或下载文件夹，<b>不要改文件名</b></li>
     <li>双击程序目录里的 <code>更新.bat</code></li>
     <li>关掉黑窗口，重新双击 <code>start.bat</code></li>
   </ol>
-  <p><code>.env</code>（你的密钥和配置）和 <code>mcp.json</code> 永远不会被覆盖。</p>
+
+  <p><b>方式二：在手机上更新（人不在电脑前也能用）</b><span class="tag opt">推荐</span></p>
+  <ol>
+    <li>把新的压缩包通过飞书发到这个对话框</li>
+    <li>它会回一条：<code>收到更新包（版本 xxxx，40 个文件）…回复 1 立即更新</code></li>
+    <li>回复 <code>1</code>，十几秒后它会告诉你更新完 <b>并自动重启</b></li>
+    <li>重启后发一句 <code>/自检</code> 确认在线</li>
+  </ol>
+
+  <div class="tip">
+    <b>更新是安全的</b>
+    替换前会把旧文件备份到 <code>.backup/时间戳/</code>；替换后会先编译、再试运行一次，
+    <b>只要新代码有问题就自动回滚</b>，不会把程序搞成打不开的状态。
+    <code>.env</code>、<code>mcp.json</code>、定时任务永远不覆盖。
+  </div>
 
   <h3>卸载</h3>
   <ol>
