@@ -234,8 +234,26 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "screenshot",
-            "description": "截取当前整个屏幕并返回图片。用于观察界面上有什么。需要先开启接管模式。",
+            "description": "截取当前屏幕。截图看不清小字时，用 zoom 把那一块放大再读，不要反复截全屏。",
             "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "zoom",
+            "description": "把截图上的一块区域原尺寸裁出来放大，专门用来读小字、看清按钮文字。坐标沿用最近一次截图；放大之后可以直接按这张放大图的坐标点击，程序会自动换算。需要先开启接管模式。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "x": {"type": "integer", "description": "区域左上角横坐标（最近截图里的像素）"},
+                    "y": {"type": "integer", "description": "区域左上角纵坐标"},
+                    "w": {"type": "integer", "description": "区域宽度，建议 300-800"},
+                    "h": {"type": "integer", "description": "区域高度，建议 200-500"},
+                    "scale": {"type": "number", "description": "放大倍数，默认 2，最多 4"},
+                },
+                "required": ["x", "y", "w", "h"],
+            },
         },
     },
     {
@@ -944,21 +962,33 @@ def _monitor_rect(mode: str) -> tuple[int, int, int, int] | None:
     return None
 
 
-def _screenshot() -> str:
-    from PIL import Image, ImageGrab, ImageStat
+def _grab_screen():
+    """按配置抓当前的显示器，返回 (原图, 原点坐标)，不做任何缩放。"""
+    from PIL import ImageGrab
 
-    mode = config.SCREENSHOT_MONITOR
-    if mode == "all":
-        image = ImageGrab.grab(all_screens=True)
-        origin = (_get_metric(76), _get_metric(77))  # 虚拟桌面原点
-    else:
-        rect = _monitor_rect(mode)
-        if rect:
-            image = ImageGrab.grab(bbox=rect, all_screens=True)
-            origin = (rect[0], rect[1])
-        else:
-            image = ImageGrab.grab()
-            origin = (0, 0)
+    if config.SCREENSHOT_MONITOR == "all":
+        return ImageGrab.grab(all_screens=True), (_get_metric(76), _get_metric(77))
+
+    rect = _monitor_rect(config.SCREENSHOT_MONITOR)
+    if rect:
+        return ImageGrab.grab(bbox=rect, all_screens=True), (rect[0], rect[1])
+    return ImageGrab.grab(), (0, 0)
+
+
+def _encode_png(image, colors: int = 128) -> str:
+    """PNG + 调色板量化：字边缘无损，体积比原 PNG 小一大半。"""
+    from PIL import Image
+
+    quantized = image.convert("RGB").quantize(colors=colors, method=Image.MEDIANCUT)
+    buffer = io.BytesIO()
+    quantized.save(buffer, format="PNG", optimize=True)
+    return base64.b64encode(buffer.getvalue()).decode()
+
+
+def _screenshot() -> str:
+    from PIL import Image, ImageStat
+
+    image, origin = _grab_screen()
 
     real_width = image.width
     limit = config.SCREENSHOT_MAX_SIDE
@@ -981,14 +1011,56 @@ def _screenshot() -> str:
     except Exception:
         pass
 
-    buffer = io.BytesIO()
-    image.save(buffer, format="JPEG", quality=60)
     try:
         image.save(_LAST_SHOT, format="PNG")
     except Exception:
         pass
-    encoded = base64.b64encode(buffer.getvalue()).decode()
-    return f"{IMAGE_PREFIX}data:image/jpeg;base64,{encoded}"
+    return f"{IMAGE_PREFIX}data:image/png;base64,{_encode_png(image)}"
+
+
+def _zoom(x: int, y: int, w: int, h: int, scale: float = 2.0) -> str:
+    """把某个区域原尺寸裁出来放大，专门用来读小字。
+
+    坐标是「上一张截图」里的坐标；放大之后，模型可以直接按这张放大图的坐标点击，
+    因为这里会把映射关系同步更新掉。
+    """
+    from PIL import Image
+
+    image, origin = _grab_screen()
+    cap_scale = _CAPTURE.get("scale", 1.0) or 1.0
+    ox, oy = _CAPTURE.get("origin", origin)
+
+    left = int((ox - origin[0]) + x * cap_scale)
+    top = int((oy - origin[1]) + y * cap_scale)
+    width = max(60, int(w * cap_scale))
+    height = max(40, int(h * cap_scale))
+
+    box = (
+        max(0, left),
+        max(0, top),
+        min(image.width, left + width),
+        min(image.height, top + height),
+    )
+    crop = image.crop(box)
+    if crop.width < 20 or crop.height < 20:
+        return "这块区域太小了，给大一点的宽高再试，或者直接重新截图。"
+
+    factor = min(4.0, max(1.0, float(scale or 2.0)))
+    if factor > 1:
+        crop = crop.resize(
+            (int(crop.width * factor), int(crop.height * factor)), Image.LANCZOS
+        )
+
+    limit = config.SCREENSHOT_MAX_SIDE
+    if max(crop.size) > limit:
+        ratio = limit / max(crop.size)
+        crop = crop.resize(
+            (int(crop.width * ratio), int(crop.height * ratio)), Image.LANCZOS
+        )
+
+    _CAPTURE["origin"] = (origin[0] + box[0], origin[1] + box[1])
+    _CAPTURE["scale"] = (box[2] - box[0]) / crop.width
+    return f"{IMAGE_PREFIX}data:image/png;base64,{_encode_png(crop, 256)}"
 
 
 def _to_screen(x: int, y: int) -> tuple[int, int]:
@@ -2040,6 +2112,7 @@ def _click_element(name: str, control_type: str = "") -> str:
 
 GUI_TOOLS = {
     "screenshot",
+    "zoom",
     "mouse_click",
     "type_text",
     "press_keys",
@@ -2122,6 +2195,14 @@ def run_tool(
             return _open_app(args["target"], args.get("elevated", False))
         if name == "screenshot":
             return _screenshot()
+        if name == "zoom":
+            return _zoom(
+                int(args["x"]),
+                int(args["y"]),
+                int(args["w"]),
+                int(args["h"]),
+                float(args.get("scale", 2.0)),
+            )
         if name == "mouse_click":
             return _mouse_click(args["x"], args["y"], args.get("double", False))
         if name == "type_text":

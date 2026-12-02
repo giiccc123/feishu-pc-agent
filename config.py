@@ -33,8 +33,8 @@ ALLOWED_APPS = [p.strip() for p in os.getenv("ALLOWED_APPS", "").split(";") if p
 # 允许使用的用户 open_id，逗号分隔；留空表示应用可用范围内的所有人都能用
 ALLOWED_USERS = os.environ.get("ALLOWED_USERS", "").strip()
 
-# 单张截图的最长边像素，越小越快越省 token
-SCREENSHOT_MAX_SIDE = int(os.getenv("SCREENSHOT_MAX_SIDE", "1024"))
+# 整屏截图的最长边像素。清不清小字靠 zoom 局部放大，不靠拉高整屏分辨率
+SCREENSHOT_MAX_SIDE = int(os.getenv("SCREENSHOT_MAX_SIDE", "1280"))
 
 # 截图哪个屏幕：focus=当前前台窗口所在屏（推荐）、primary=主屏、all=所有屏拼接
 SCREENSHOT_MONITOR = os.getenv("SCREENSHOT_MONITOR", "focus").strip().lower()
