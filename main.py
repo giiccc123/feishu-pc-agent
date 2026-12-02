@@ -875,6 +875,11 @@ def main() -> None:
     _ensure_deps()
     config.validate()
     print(f"App ID: {config.FEISHU_APP_ID}")
+    try:
+        version = (Path(__file__).with_name("VERSION")).read_text(encoding="utf-8").strip()
+        print(f"版本: {version}")
+    except Exception:
+        pass
     print(f"管理员权限: {'是' if _is_admin() else '否（启动需要提权的游戏时会弹 UAC）'}")
     print(f"接管状态: {'已开启' if _takeover else '未开启（发送 /接管 开启，本次运行有效）'}")
     steps = config.MAX_STEPS if config.MAX_STEPS else "不限"
