@@ -98,6 +98,14 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "check_network",
+            "description": "查看当前是直连还是走代理，以及 DeepSeek、Google 能不能访问。用户说搜不到、打不开、要访问境外站点时，先查这个再决定要不要让他开代理。",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "list_files",
             "description": "列出某个文件夹里的文件和子目录。可以传相对工作目录的路径，也可以传允许目录内的绝对路径。",
             "parameters": {
@@ -1145,6 +1153,7 @@ def _web_search(query: str, count: int = 5, source: str = "auto", days: int = 0)
             return []
 
         items = []
+        overseas = False
         for hit in payload.get("results") or []:
             url = hit.get("url") or ""
             title = (hit.get("title") or "").strip()
@@ -1152,10 +1161,21 @@ def _web_search(query: str, count: int = 5, source: str = "auto", days: int = 0)
                 continue
             engines = hit.get("engines") or [hit.get("engine") or ""]
             engine_text = "/".join(e for e in engines if e)
+            if any(e in ("google", "duckduckgo", "brave", "wikipedia") for e in engines):
+                overseas = True
             snippet = (hit.get("content") or "").strip()
             if engine_text:
                 snippet = f"[{engine_text}] {snippet}"
             items.append((title, url, snippet))
+
+        if items and not overseas:
+            try:
+                import network
+
+                if not network.proxy_on():
+                    notes["searxng"] = "（未开代理，只有国内引擎返回，Google/DDG 为空属正常）"
+            except Exception:
+                pass
         return items
 
     def search_bilibili() -> list[tuple[str, str, str]]:
@@ -1326,6 +1346,7 @@ def _web_search(query: str, count: int = 5, source: str = "auto", days: int = 0)
     blocks = []
     seen = set()
     produced: dict[str, bool] = {}
+    notes: dict[str, str] = {}
 
     def collect(name: str, note: str = "") -> bool:
         label, func = engines[name]
@@ -1346,7 +1367,8 @@ def _web_search(query: str, count: int = 5, source: str = "auto", days: int = 0)
             if len(lines) >= limit:
                 break
         if lines:
-            header = f"【{label}】" + (f" {note}" if note else "")
+            extra = " ".join(x for x in (note, notes.get(name, "")) if x)
+            header = f"【{label}】" + (f" {extra}" if extra else "")
             blocks.append(header + "\n" + "\n".join(lines))
             produced[name] = True
         elif len(chosen) == 1:
@@ -1958,6 +1980,10 @@ def run_tool(
         return "还没开启接管模式。请先让用户发送 /接管，再操作鼠标键盘。"
 
     try:
+        if name == "check_network":
+            import network
+
+            return network.status_text()
         if name == "read_script":
             from macro import describe
 

@@ -845,6 +845,12 @@ def main() -> None:
     print(f"步数上限: {steps}（超时 {config.MAX_RUN_SECONDS // 60} 分钟后自动停）")
     print(f"工作目录: {config.WORKSPACE}")
     print(f"危险命令确认等待: {config.APPROVAL_TIMEOUT}s")
+    try:
+        import network
+
+        print(f"网络线路: {network.describe_proxy()}")
+    except Exception:
+        pass
     summary = mcp.start()
     init_mcp(mcp)
     if summary:

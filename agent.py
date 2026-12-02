@@ -30,22 +30,30 @@ def _make_client(ignore_proxy: bool = False) -> OpenAI:
     )
 
 
-client = _make_client(ignore_proxy=config.LLM_NO_PROXY)
-_direct_client: Optional[OpenAI] = None
+def _system_proxy() -> str:
+    """当前代理状态，含 Windows 注册表里的系统代理。"""
+    try:
+        import network
+
+        return network.describe_proxy()
+    except Exception:
+        return "未知"
 
 
-def _has_proxy_env() -> bool:
-    return any(
-        os.environ.get(key)
-        for key in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY")
-    )
+# 两套连接方式：直连、跟随系统代理。
+# DeepSeek 在国内直连最快；开着代理时反而可能被送去国外节点，所以直连优先。
+_direct_client = _make_client(ignore_proxy=True)
+_system_client = _make_client(ignore_proxy=False)
+client = _direct_client
 
 
-def _get_direct_client() -> OpenAI:
-    global _direct_client
-    if _direct_client is None:
-        _direct_client = _make_client(ignore_proxy=True)
-    return _direct_client
+def _client_order() -> list[OpenAI]:
+    if config.LLM_NO_PROXY:
+        return [_direct_client]
+    if _system_proxy().startswith("开"):
+        return [_direct_client, _system_client]
+    return [_system_client]
+
 
 SYSTEM_PROMPT = f"""你运行在用户自己的 Windows 电脑上。用户通过飞书手机端发消息，你要在他电脑上把事做完再回复。
 
@@ -56,6 +64,8 @@ SYSTEM_PROMPT = f"""你运行在用户自己的 Windows 电脑上。用户通过
 - 用 Markdown 组织回答，手机上会渲染成卡片：开头一句话结论，中间用「**加粗小标题**」分段，要点用 `- ` 列表，对比用表格。不要写成一大段连续文字。
 - 不清楚文件在哪，先 list_files 看一眼；不知道程序装在哪，先 find_app 搜。
 - 用户说某个文件或文件夹存在、但你在当前目录没看到时，先用 find_files 按名字搜一遍再下结论。直接回「没找到」「我看不到」是最容易让用户恼火的一种错误。
+- 这台电脑可能开着代理（走国外线路）也可能没开（国内直连）。要访问境外站点、或者搜索结果是空的，先调 check_network 看清楚，再决定下一步。
+- 没开代理时，Google、YouTube 这些境外站点大概率打不开。这时不要反复硬试，直接告诉用户「这个要开代理」，让他自己开。
 - 打开游戏或游戏启动器时，open_app 一定要带 elevated=true，否则会弹 UAC 挡住后续操作。
 - 没有截图确认之前，不要说"没有弹 UAC"或"已经打开成功"，只能说"已尝试启动，需要截图确认"。
 - 命令失败就换个方式，或者用一两句话说明原因，不要把原始堆栈整段复制给用户。
@@ -215,17 +225,17 @@ def _is_retryable(exc: Exception) -> bool:
 
 
 def _ask_model(messages: list[dict], attempts: int = 3):
-    """调用模型，失败自动重试，避免一次网络抖动就把整个任务废掉。
+    """调用模型，失败自动重试并在「直连 / 代理」之间换一次。
 
-    如果连续失败且系统里配了代理，会切到「无视代理」的直连再试一次——
-    国内接口被 Clash/SakuraCat 之类的全局代理挡住是很常见的情况。
+    开着代理时先走直连（国内接口更快），连不上再退回代理；
+    直连失败而代理能用时，说明这台机器必须挂代理。
     """
     last: Optional[Exception] = None
-    active = client
-    tried_direct = config.LLM_NO_PROXY  # 已经直连了就不用再切
+    order = _client_order()
+    index = 0
     for attempt in range(attempts):
         try:
-            return active.chat.completions.create(
+            return order[index].chat.completions.create(
                 model=config.VISION_MODEL if _has_image(messages) else config.DEEPSEEK_MODEL,
                 messages=messages,
                 tools=all_tools(),
@@ -238,10 +248,10 @@ def _ask_model(messages: list[dict], attempts: int = 3):
             if not _is_retryable(exc):
                 raise
             last = exc
-            if not tried_direct and _has_proxy_env():
-                tried_direct = True
-                active = _get_direct_client()
-                print("[重试] 检测到系统代理，改为直连重试")
+            if index + 1 < len(order):
+                index += 1
+                label = "代理" if index == 1 else "直连"
+                print(f"[重试] 改用{label}线路再试一次")
                 time.sleep(1)
                 continue
             if attempt == attempts - 1:
