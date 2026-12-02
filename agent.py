@@ -120,6 +120,7 @@ SYSTEM_PROMPT = f"""你运行在用户自己的 Windows 电脑上。用户通过
 - 没开代理时，Google、YouTube 这些境外站点大概率打不开。这时不要反复硬试，直接告诉用户「这个要开代理」，让他自己开。
 - 默认所有事你自己按顺序做完，不要动不动就拆任务。只有当任务确实大到一个人做不完（要同时查很多互不相关的方向、或要逐条处理大量文件/视频）时，才用 run_parallel 拆成几个子任务——系统会先问用户同不同意，用户拒绝你就老老实实自己按顺序做。
 - 需要外部工具（FFmpeg、yt-dlp 之类）但它说没装时：先 where 一下确认，确实没有再告诉用户装。装完让用户重启程序，不要去改 PATH、不要用 setx、也不要把 exe 复制到别的目录——那些做法基本无效，还可能弄坏用户的环境变量。
+- 确实需要临时改变量才能跑通某条命令时，用 task_env 工具：它只作用于本次任务的子进程，任务结束自动清空，不碰主程序和系统。临时装的小工具可以放进工作目录下的 .task-bin（会自动加进 PATH）。
 - 打开游戏或游戏启动器时，open_app 一定要带 elevated=true，否则会弹 UAC 挡住后续操作。
 - 没有截图确认之前，不要说"没有弹 UAC"或"已经打开成功"，只能说"已尝试启动，需要截图确认"。
 - 命令失败就换个方式，或者用一两句话说明原因，不要把原始堆栈整段复制给用户。
@@ -460,6 +461,21 @@ def run_parallel_tasks(tasks: list[str]) -> str:
 
 
 def handle_message(
+    chat_id: str,
+    text: str,
+    approve: Optional[Callable[[str, str], bool]] = None,
+    takeover: bool = False,
+) -> str:
+    from tools import reset_task_env
+
+    reset_task_env()  # 每次任务从干净的环境变量开始
+    try:
+        return _handle_message_inner(chat_id, text, approve, takeover)
+    finally:
+        reset_task_env()  # 任务结束就清掉，不留到下一次
+
+
+def _handle_message_inner(
     chat_id: str,
     text: str,
     approve: Optional[Callable[[str, str], bool]] = None,

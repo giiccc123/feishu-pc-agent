@@ -169,6 +169,26 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "task_env",
+            "description": "管理本次任务专用的临时环境变量。只影响这次任务里 run_command 启动的命令，任务结束自动清空；不会写进主程序、不会改系统变量、不需要管理员权限。需要临时给某条命令加 PATH、PYTHONPATH、FFMPEG_PATH 之类时用它，绝对不要用 setx。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["set", "prepend", "append", "unset", "list"],
+                        "description": "set 直接设值；prepend/append 在原有值前后拼接（改 PATH 用这个）；unset 移除；list 查看",
+                    },
+                    "name": {"type": "string", "description": "变量名，比如 PATH"},
+                    "value": {"type": "string", "description": "变量值；unset/list 时可以留空"},
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "run_command",
             "description": "在当前电脑上执行一条 shell 命令，返回输出。工作目录固定为工作目录根路径。",
             "parameters": {
@@ -649,6 +669,69 @@ def _write_file(path: str, content: str) -> str:
     return f"已写入 {target}（{len(content)} 字符）"
 
 
+# ---------- 任务级临时环境变量 ----------
+# 只作用于本次任务里 run_command 起的子进程，任务结束就清空。
+# 绝不写进 os.environ，也绝不碰系统变量，所以不会影响主程序和别的软件。
+_TASK_ENV: dict[str, str] = {}
+TASK_BIN = config.WORKSPACE / ".task-bin"
+
+
+def reset_task_env() -> None:
+    _TASK_ENV.clear()
+
+
+def task_env_snapshot() -> dict[str, str]:
+    return dict(_TASK_ENV)
+
+
+def _child_env() -> dict[str, str]:
+    env = os.environ.copy()
+    if TASK_BIN.is_dir():
+        env["PATH"] = str(TASK_BIN) + os.pathsep + env.get("PATH", "")
+    env.update(_TASK_ENV)
+    return env
+
+
+def _task_env_tool(action: str, name: str, value: str, mode: str) -> str:
+    action = (action or "list").strip().lower()
+    name = (name or "").strip()
+
+    if action in ("list", ""):
+        preview = "\n".join(f"  {k}={v}" for k, v in _TASK_ENV.items()) or "  （空）"
+        return (
+            "本次任务的临时环境变量：\n"
+            f"{preview}\n"
+            f"临时工具目录：{TASK_BIN}\n"
+            "（只影响本次任务里跑的命令，任务结束清空，不影响主程序和系统）"
+        )
+
+    if not name:
+        return "要指定变量名，比如 PATH / PYTHONPATH / FFMPEG_PATH"
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+        return f"变量名不合法：{name}（只能是字母、数字、下划线，且不能以数字开头）"
+
+    if action in ("unset", "remove", "delete"):
+        _TASK_ENV.pop(name, None)
+        return f"已在本次任务里移除 {name}"
+
+    if action not in ("set", "prepend", "append"):
+        return f"不认识的动作：{action}（可用 set / prepend / append / unset / list）"
+
+    if mode in ("prepend", "append") or action in ("prepend", "append"):
+        how = mode if mode in ("prepend", "append") else action
+        current = _TASK_ENV.get(name) or os.environ.get(name, "")
+        sep = os.pathsep
+        if how == "prepend":
+            _TASK_ENV[name] = f"{value}{sep}{current}" if current else value
+        else:
+            _TASK_ENV[name] = f"{current}{sep}{value}" if current else value
+        return f"本次任务内 {name} {how} 完成"
+
+    _TASK_ENV[name] = value
+    shown = value if name.upper() not in ("TOKEN", "PASSWORD", "SECRET", "KEY") else "***"
+    return f"本次任务内已设置 {name}={shown}"
+
+
 def _run_command(command: str, approve: Optional[Approve]) -> str:
     reason = is_risky(command)
     if reason and approve is not None:
@@ -665,6 +748,7 @@ def _run_command(command: str, approve: Optional[Approve]) -> str:
             cwd=str(config.WORKSPACE),
             capture_output=True,
             timeout=config.COMMAND_TIMEOUT,
+            env=_child_env(),
         )
     except subprocess.TimeoutExpired:
         return f"命令超时（>{config.COMMAND_TIMEOUT}s）：{command}"
@@ -2023,6 +2107,13 @@ def run_tool(
             return _read_file(args["path"])
         if name == "write_file":
             return _write_file(args["path"], args["content"])
+        if name == "task_env":
+            return _task_env_tool(
+                args.get("action", "list"),
+                args.get("name", ""),
+                args.get("value", ""),
+                args.get("mode", ""),
+            )
         if name == "run_command":
             return _run_command(args["command"], approve)
         if name == "find_app":
