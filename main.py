@@ -982,7 +982,7 @@ def _handle_event(data: P2ImMessageReceiveV1) -> None:
         _reply(message.message_id, "上下文和会话摘要都清空了，可以重新开一个话题。")
         return
 
-    if text in {"/摘要", "/记忆"}:
+    if text in {"/摘要"}:
         from agent import summary_points
 
         points = summary_points(event.message.chat_id)
@@ -991,6 +991,12 @@ def _handle_event(data: P2ImMessageReceiveV1) -> None:
             return
         body = "\n".join(f"- {item}" for item in points[-12:])
         _reply(message.message_id, f"**更早的对话压成了这些要点**\n\n{body}")
+        return
+
+    if text in {"/记忆"}:
+        import memory
+
+        _reply(message.message_id, f"**记忆库**\n\n{memory.stats()}")
         return
 
     if text.startswith("/录制") or text.startswith("/录"):

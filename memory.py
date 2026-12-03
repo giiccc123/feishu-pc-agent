@@ -17,9 +17,11 @@ ROOT = Path(__file__).resolve().parent
 MEM_DIR = ROOT / "memory"
 EVENT_FILE = MEM_DIR / "事件.jsonl"
 FACT_FILE = MEM_DIR / "事实.json"
+ARCHIVE_FILE = MEM_DIR / "归档.jsonl"
 
 MAX_EVENTS = 400          # 文件里最多留这么多条
 KEEP_AFTER_TRIM = 250     # 超过上限后保留最近这么多条
+MAX_ARCHIVE = 2000        # 归档保留的天数上限（一天一条，够五年）
 MAX_FACTS = 200           # 事实条目上限
 PROMPT_EVENTS = 5         # 注入提示词的事件条数
 PROMPT_FACTS = 8         # 注入提示词的事实条数
@@ -92,19 +94,104 @@ def add_event(kind: str, when: str = "", **fields) -> None:
         _trim_events()
 
 
+def _digest(events: list[dict]) -> list[dict]:
+    """把一批要丢掉的事件按天压成一句话，长期留档。"""
+    days: dict[str, list[dict]] = {}
+    for event in events:
+        day = str(event.get("t", ""))[:10] or "未知日期"
+        days.setdefault(day, []).append(event)
+
+    out = []
+    for day in sorted(days):
+        items = days[day]
+        kinds = {}
+        for event in items:
+            kind = event.get("type", "")
+            kinds[kind] = kinds.get(kind, 0) + 1
+
+        parts = []
+        if kinds.get("task"):
+            parts.append(f"任务 {kinds['task']} 个")
+        if kinds.get("update"):
+            parts.append(f"更新 {kinds['update']} 次")
+        if kinds.get("start"):
+            parts.append(f"重启 {kinds['start']} 次")
+        if kinds.get("error"):
+            parts.append(f"出错 {kinds['error']} 次")
+
+        failed = [
+            e.get("ask", "")[:18]
+            for e in items
+            if e.get("type") == "task" and not e.get("ok", True)
+        ]
+        asks = [e.get("ask", "")[:18] for e in items if e.get("type") == "task"]
+
+        text = "；".join(parts) or "无重要事件"
+        if asks:
+            text += "；做过：" + "、".join(asks[:4])
+        if failed:
+            text += "；失败：" + "、".join(failed[:3])
+        out.append({"t": day, "type": "digest", "what": text[:200]})
+    return out
+
+
+def _archive(events: list[dict]) -> None:
+    """旧事件不是扔掉，是先压成日记再归档，这样一年后还查得到。"""
+    digests = _digest(events)
+    if not digests:
+        return
+    try:
+        _ensure_dir()
+        with open(ARCHIVE_FILE, "a", encoding="utf-8") as handle:
+            for item in digests:
+                handle.write(json.dumps(item, ensure_ascii=False) + "\n")
+        lines = ARCHIVE_FILE.read_text(encoding="utf-8").splitlines()
+        if len(lines) > MAX_ARCHIVE:
+            ARCHIVE_FILE.write_text(
+                "\n".join([line for line in lines if line.strip()][-MAX_ARCHIVE:]) + "\n",
+                encoding="utf-8",
+            )
+    except Exception:
+        pass
+
+
+def read_archive(limit: int = 200) -> list[dict]:
+    if not ARCHIVE_FILE.exists():
+        return []
+    items = []
+    try:
+        for line in ARCHIVE_FILE.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                items.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+    except Exception:
+        return []
+    return items[-limit:]
+
+
 def _trim_events() -> None:
     try:
-        lines = EVENT_FILE.read_text(encoding="utf-8").splitlines()
+        lines = [line for line in EVENT_FILE.read_text(encoding="utf-8").splitlines() if line.strip()]
     except Exception:
         return
     if len(lines) <= MAX_EVENTS:
         return
-    keep = [line for line in lines if line.strip()][-KEEP_AFTER_TRIM:]
-    dropped = len(lines) - len(keep)
-    keep.insert(0, json.dumps(
-        {"t": _now(), "type": "trim", "kept": len(keep), "dropped": dropped},
-        ensure_ascii=False,
-    ))
+
+    keep = lines[-KEEP_AFTER_TRIM:]
+    dropped_lines = lines[: len(lines) - KEEP_AFTER_TRIM]
+
+    dropped = []
+    for line in dropped_lines:
+        try:
+            dropped.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    _archive(dropped)
+
     try:
         EVENT_FILE.write_text("\n".join(keep) + "\n", encoding="utf-8")
     except Exception:
@@ -165,10 +252,11 @@ def forget(key: str) -> str:
 
 
 def recall(query: str = "", limit: int = 8) -> str:
-    """在事实和事件里找相关的几条。不做语义检索，纯关键词匹配。"""
+    """在事实、事件、归档里找相关的几条。不做语义检索，纯关键词匹配。"""
     query = (query or "").strip()
     facts = load_facts()
     events = read_events(MAX_EVENTS)
+    archive = read_archive(MAX_ARCHIVE)
 
     def hit(text: str) -> bool:
         return not query or query.lower() in str(text).lower()
@@ -178,8 +266,12 @@ def recall(query: str = "", limit: int = 8) -> str:
         e for e in reversed(events)
         if hit(json.dumps(e, ensure_ascii=False))
     ]
+    archive_hits = [
+        e for e in reversed(archive)
+        if hit(json.dumps(e, ensure_ascii=False))
+    ]
 
-    if not fact_hits and not event_hits:
+    if not fact_hits and not event_hits and not archive_hits:
         return "记忆里没有和这个相关的。你可以直接告诉我「记住……」，我就存下来。"
 
     lines = []
@@ -191,6 +283,10 @@ def recall(query: str = "", limit: int = 8) -> str:
         lines.append("发生过的事：")
         for event in event_hits[:limit]:
             lines.append("  " + _event_line(event))
+    if archive_hits:
+        lines.append("更早的归档：")
+        for event in archive_hits[:limit]:
+            lines.append(f"  {event.get('t','')} {event.get('what','')}")
     return "\n".join(lines)
 
 
@@ -285,6 +381,31 @@ def apply_seed(path: Path = None) -> int:
         except Exception:
             pass
     return added
+
+
+def stats() -> str:
+    """记忆库的体检信息：存了多少、覆盖到多久以前。"""
+    events = read_events(MAX_EVENTS)
+    archive = read_archive(MAX_ARCHIVE)
+    facts = load_facts()
+
+    lines = []
+    if events:
+        lines.append(
+            f"事件：{len(events)} 条，{str(events[0].get('t','?'))[:10]} ~ {str(events[-1].get('t','?'))[:10]}"
+        )
+    else:
+        lines.append("事件：还没有")
+
+    if archive:
+        lines.append(
+            f"归档：{len(archive)} 天，{archive[0].get('t','?')} ~ {archive[-1].get('t','?')}"
+        )
+    else:
+        lines.append("归档：还没有（事件攒满 400 条后才开始归档）")
+
+    lines.append(f"事实：{len(facts)} 条（上限 {MAX_FACTS}）")
+    return "\n".join(lines)
 
 
 def startup(version: str, extras: str = "") -> None:
