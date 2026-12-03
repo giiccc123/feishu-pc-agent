@@ -617,7 +617,11 @@ def _friendly_error(exc: Exception) -> str:
     if "timeout" in name.lower() or "timed out" in low:
         return (
             "等模型回话超时了：这台机器连不上 api.deepseek.com。\n"
-            "先检查是不是开着代理软件，关掉再试；还是不行就发 /自检 看详细结果。"
+            "如果你正开着梯子，多半是它把这条连接搅乱了：\n"
+            "  · 把梯子切成「全局」模式再试，或\n"
+            "  · 在规则里把 api.deepseek.com 设成「直连」，或\n"
+            "  · 先关掉梯子，DeepSeek 在国内不需要梯子\n"
+            "还是不行就发 /自检 看详细结果。"
         )
     if "connection" in name.lower() or "connect" in low:
         return (
@@ -1122,7 +1126,7 @@ class _Tee:
 
 
 def _warmup_network() -> None:
-    """启动时先把模型域名解析一次，第一条消息就不用再等 DNS。"""
+    """启动时探一次线路，顺手把域名解析掉，第一条消息就不用等。"""
     import socket
     from urllib.parse import urlparse
 
@@ -1132,10 +1136,14 @@ def _warmup_network() -> None:
 
         network.prefer_ipv4()
         host = urlparse(config.DEEPSEEK_BASE_URL).hostname
-        if not host:
-            return
-        socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
-        print(f"[网络] 已解析 {host}")
+        if host:
+            socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
+    except Exception:
+        pass
+    try:
+        import agent
+
+        agent.probe_routes()
     except Exception:
         pass
 

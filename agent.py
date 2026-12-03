@@ -29,7 +29,7 @@ def _make_client(ignore_proxy: bool = False) -> OpenAI:
     import httpx
 
     limits = httpx.Timeout(
-        float(config.MODEL_TIMEOUT), connect=5.0, read=float(config.MODEL_TIMEOUT)
+        float(config.MODEL_TIMEOUT), connect=3.0, read=float(config.MODEL_TIMEOUT)
     )
     kwargs = {}
     if ignore_proxy:
@@ -64,7 +64,7 @@ def _make_proxy_client(url: str) -> OpenAI:
     import httpx
 
     limits = httpx.Timeout(
-        float(config.MODEL_TIMEOUT), connect=5.0, read=float(config.MODEL_TIMEOUT)
+        float(config.MODEL_TIMEOUT), connect=3.0, read=float(config.MODEL_TIMEOUT)
     )
     return OpenAI(
         api_key=config.DEEPSEEK_API_KEY,
@@ -77,6 +77,82 @@ def _make_proxy_client(url: str) -> OpenAI:
 
 _CLIENTS: dict[str, OpenAI] = {}
 _last_good: str = ""
+_ROUTE_FILE = Path(__file__).with_name("网络线路.json")
+
+
+def _load_preferred_route() -> str:
+    """上次成功的线路，存下来，重启后不用再试错一遍。"""
+    try:
+        data = json.loads(_ROUTE_FILE.read_text(encoding="utf-8"))
+        route = str(data.get("route", ""))
+        return route if route in ("direct", "proxy") else ""
+    except Exception:
+        return ""
+
+
+def _save_preferred_route(route: str) -> None:
+    try:
+        _ROUTE_FILE.write_text(json.dumps({"route": route}), encoding="utf-8")
+    except Exception:
+        pass
+
+
+_last_good = _load_preferred_route()
+
+
+def probe_routes(timeout: float = 4.0) -> str:
+    """启动时各试一次，记住哪条线路现在真能连上。
+
+    打开梯子之后，直连可能被 TUN 劫持、代理可能按规则又走回直连，
+    光看「代理开没开」判断不了，只能真连一次。
+    """
+    import httpx
+
+    try:
+        import network
+
+        proxy = network.proxy_url()
+    except Exception:
+        proxy = ""
+
+    results = []
+    for route in ("direct", "proxy"):
+        if route == "proxy" and not proxy:
+            continue
+        limits = httpx.Timeout(timeout, connect=timeout)
+        try:
+            client = (
+                httpx.Client(trust_env=False, timeout=limits)
+                if route == "direct"
+                else httpx.Client(trust_env=False, proxy=proxy, timeout=limits)
+            )
+        except Exception:
+            continue
+        started = time.time()
+        try:
+            client.get(config.DEEPSEEK_BASE_URL, timeout=limits)
+            results.append((time.time() - started, route))
+        except Exception:
+            pass
+        finally:
+            try:
+                client.close()
+            except Exception:
+                pass
+
+    if not results:
+        print("[网络] 直连和代理都连不上 DeepSeek")
+        return ""
+    results.sort()
+    best = results[0][1]
+    detail = "、".join(
+        f"{'直连' if route == 'direct' else '代理'} {cost:.1f}s" for cost, route in results
+    )
+    print(f"[网络] 线路探测：{detail} → 先用{'直连' if best == 'direct' else '代理'}")
+    global _last_good
+    _last_good = best
+    _save_preferred_route(best)
+    return best
 
 
 def _client(route: str) -> OpenAI:
@@ -513,6 +589,7 @@ def _ask_model(messages: list[dict], attempts: int = 3, tools: Optional[list] = 
             if _last_good != route:
                 print(f"[线路] 走{'直连' if route == 'direct' else '代理'}成功")
                 _last_good = route
+                _save_preferred_route(route)
             return response
         except Exception as exc:
             if _is_context_error(exc):
