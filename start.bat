@@ -5,8 +5,13 @@ cd /d "%~dp0"
 title 电脑助手
 
 set "PY="
-python --version >nul 2>&1 && set "PY=python"
-if not defined PY py -3 --version >nul 2>&1 && set "PY=py -3"
+python --version >nul 2>&1
+if not errorlevel 1 set "PY=python"
+
+if not defined PY (
+  py -3 --version >nul 2>&1
+  if not errorlevel 1 set "PY=py -3"
+)
 if not defined PY for /d %%D in ("%LOCALAPPDATA%\Programs\Python\Python3*") do if exist "%%~fD\python.exe" set "PY=%%~fD\python.exe"
 if not defined PY for /d %%D in ("%USERPROFILE%\AppData\Local\Programs\Python\Python3*") do if exist "%%~fD\python.exe" set "PY=%%~fD\python.exe"
 if not defined PY for /d %%D in ("C:\Program Files\Python3*") do if exist "%%~fD\python.exe" set "PY=%%~fD\python.exe"
