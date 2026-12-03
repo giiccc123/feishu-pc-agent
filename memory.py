@@ -466,7 +466,7 @@ def prompt_block() -> str:
     if not lines:
         return ""
     return (
-        "\n\n【长期记忆】以下是你重启后仍然记得的信息，可以直接用，不要假装不知道：\n"
+        "\n\n【长期记忆·重启后仍有效，直接用】\n"
         + "\n".join(lines)
-        + "\n（想查更早的事用 recall，想记住新的事用 remember）"
+        + "\n（查更早的事用 recall，要记新的用 remember）"
     )
