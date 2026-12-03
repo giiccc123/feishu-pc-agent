@@ -170,6 +170,42 @@ def _probe_routes_locked(timeout: float, quiet: bool) -> str:
     return best
 
 
+def test_route(route: str, timeout: float = 3.0) -> Optional[float]:
+    """单独测一条线路通不通，返回耗时秒数；不通返回 None。"""
+    import httpx
+
+    try:
+        import network
+
+        proxy = network.proxy_url()
+    except Exception:
+        proxy = ""
+
+    if route == "proxy" and not proxy:
+        return None
+
+    limits = httpx.Timeout(timeout, connect=timeout)
+    try:
+        client = (
+            httpx.Client(trust_env=False, timeout=limits)
+            if route == "direct"
+            else httpx.Client(trust_env=False, proxy=proxy, timeout=limits)
+        )
+    except Exception:
+        return None
+    started = time.time()
+    try:
+        client.get(config.DEEPSEEK_BASE_URL, timeout=limits)
+        return time.time() - started
+    except Exception:
+        return None
+    finally:
+        try:
+            client.close()
+        except Exception:
+            pass
+
+
 def _probe_async() -> None:
     """梯子被开关之后，后台重新探一次，不耽误当前这条消息。"""
     if time.time() - _last_probe < 10:
@@ -269,6 +305,7 @@ SYSTEM_PROMPT = f"""你运行在用户自己的 Windows 电脑上。用户通过
 - 点了「开始游戏」这类按钮不要立刻乱点，先 wait_process 等进程出现（60-90 秒），出现了再截图。
 
 网络与搜索：
+- 连不上或变慢时先用 network_route status 看线路，需要固定就切 direct/proxy（切换前它会自己测通不通），不要去改系统代理或 .env。
 - 访问境外站点、或搜索结果为空，先 check_network 看清线路再决定下一步。
 - 没开代理时 Google、YouTube 打不开，直接告诉用户「要开代理」，不要反复硬试。
 - web_search 默认自动选来源（B站、GitHub 等），也可以显式给 source；关键词要短，问「最新」时带 days。

@@ -128,8 +128,28 @@ def status_text(with_probe: bool = True) -> str:
     return "\n".join(lines)
 
 
+def set_forced_route(route: str) -> str:
+    """运行时切换线路偏好，写进状态文件，重启也保留。
+
+    route: auto / direct / proxy
+    """
+    route = (route or "").strip().lower()
+    if route not in ("auto", "direct", "proxy"):
+        return "只支持 auto、direct、proxy 三种。"
+    state = _read_state()
+    if route == "auto":
+        state.pop("force", None)
+    else:
+        state["force"] = route
+    _write_state(state)
+    return "已恢复自动选择线路。" if route == "auto" else f"已固定使用{'直连' if route == 'direct' else '代理'}。"
+
+
 def forced_route() -> str:
-    """用户手写的强制线路，留空表示自动。"""
+    """用户指定的强制线路；auto 或未指定返回空串。"""
+    state = str(_read_state().get("force", ""))
+    if state in ("direct", "proxy"):
+        return state
     try:
         import config
 
@@ -222,7 +242,9 @@ def set_preferred_route(route: str) -> None:
         return
     import time
 
-    _write_state({"route": route, "proxy": proxy_url(), "t": int(time.time())})
+    state = _read_state()  # 保留 force 等其它字段
+    state.update({"route": route, "proxy": proxy_url(), "t": int(time.time())})
+    _write_state(state)
 
 
 def proxy_changed() -> bool:

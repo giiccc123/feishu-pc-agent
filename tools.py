@@ -70,6 +70,23 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "network_route",
+            "description": "查看或切换模型和网页的线路（直连/代理）。切换前会先测通不通，不通就不切。用户说「连不上」「打开梯子后变慢」时先用 status。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["status", "test", "auto", "direct", "proxy"],
+                    }
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "find_files",
             "description": "按名字找文件或文件夹。用户说文件在但没看到时先找一遍，别直接说没有。",
             "parameters": {
@@ -597,6 +614,52 @@ def _decode(data: bytes) -> str:
         except (UnicodeDecodeError, LookupError):
             continue
     return data.decode("utf-8", errors="replace")
+
+
+def _network_route(action: str = "status") -> str:
+    """查看或切换线路。改之前先测，路不通就不切，避免把自己搞失联。"""
+    import network
+
+    action = (action or "status").strip().lower()
+
+    if action in ("status", "show"):
+        order = "未知"
+        try:
+            import agent
+
+            order = " → ".join(agent._routes())
+        except Exception:
+            pass
+        lines = [
+            f"代理：{network.proxy_url() or '未开启'}",
+            f"当前偏好：{network.forced_route() or 'auto'}",
+            f"上次走通：{network.preferred_route() or '未记录'}",
+            f"模型线路顺序：{order}",
+        ]
+        return "\n".join(lines)
+
+    if action in ("test", "check"):
+        import agent
+
+        detail = []
+        for route in ("direct", "proxy"):
+            cost = agent.test_route(route, 3.0)
+            name = "直连" if route == "direct" else "代理"
+            detail.append(f"{name}：{f'{cost:.1f}s' if cost is not None else '不通'}")
+        return "线路测试 — " + "；".join(detail)
+
+    if action not in ("auto", "direct", "proxy"):
+        return "action 只支持 status / test / auto / direct / proxy。"
+
+    if action != "auto":
+        import agent
+
+        cost = agent.test_route(action, 3.0)
+        if cost is None:
+            name = "直连" if action == "direct" else "代理"
+            return f"{name}现在不通，没有切换，保持原样。"
+
+    return network.set_forced_route(action)
 
 
 def _find_files(keyword: str, root: str = "") -> str:
@@ -2550,6 +2613,8 @@ def run_tool(
             from macro import describe
 
             return describe(args["name"])
+        if name == "network_route":
+            return _network_route(str(args.get("action", "status") or "status"))
         if name == "find_files":
             return _find_files(args["keyword"], args.get("root", ""))
         if name == "list_files":

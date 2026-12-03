@@ -1006,6 +1006,12 @@ def _handle_event(data: P2ImMessageReceiveV1) -> None:
         _reply(message.message_id, f"**更早的对话压成了这些要点**\n\n{body}")
         return
 
+    if text in {"/网络", "/线路"}:
+        from tools import _network_route
+
+        _reply(message.message_id, "**线路状态**\n\n" + _network_route("status"))
+        return
+
     if text in {"/记忆"}:
         import memory
 
