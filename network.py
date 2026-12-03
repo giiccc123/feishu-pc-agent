@@ -182,6 +182,22 @@ def bypass_proxy(host: str) -> bool:
     return False
 
 
+def failure_reason(exc) -> str:
+    """把连接异常翻译成「卡在哪一步」，便于对症下药。"""
+    text = f"{type(exc).__name__}: {exc}".lower()
+    if "handshake" in text:
+        return "TCP 通了，但 TLS 握手超时。多半是梯子把 api.deepseek.com 判成了直连，而直连又不通。"
+    if "10061" in text or "refused" in text or "拒绝" in text:
+        return "端口被拒绝：代理软件可能没在运行，或本地服务没启动。"
+    if "certificate" in text or "ssl" in text:
+        return "证书校验失败：可能有软件在做 HTTPS 拦截。"
+    if "name or service" in text or "getaddrinfo" in text or "解析" in text:
+        return "域名解析失败：DNS 有问题。"
+    if "connect" in text or "timed out" in text or "timeout" in text:
+        return "TCP 连接超时：网络到不了这个地址。"
+    return "请求失败。"
+
+
 def opener(route: str, extra_handlers=None):
     """按线路返回 urllib opener。
 

@@ -129,6 +129,7 @@ def _probe_routes_locked(timeout: float, quiet: bool) -> str:
         proxy = ""
 
     results = []
+    errors: dict[str, Exception] = {}
     for route in ("direct", "proxy"):
         if route == "proxy" and not proxy:
             continue
@@ -139,14 +140,15 @@ def _probe_routes_locked(timeout: float, quiet: bool) -> str:
                 if route == "direct"
                 else httpx.Client(trust_env=False, proxy=proxy, timeout=limits)
             )
-        except Exception:
+        except Exception as exc:
+            errors[route] = exc
             continue
         started = time.time()
         try:
             client.get(config.DEEPSEEK_BASE_URL, timeout=limits)
             results.append((time.time() - started, route))
-        except Exception:
-            pass
+        except Exception as exc:
+            errors[route] = exc
         finally:
             try:
                 client.close()
@@ -155,7 +157,16 @@ def _probe_routes_locked(timeout: float, quiet: bool) -> str:
 
     if not results:
         if not quiet:
-            print("[网络] 直连和代理都连不上 DeepSeek")
+            detail = []
+            for route, exc in errors.items():
+                name = "直连" if route == "direct" else "代理"
+                try:
+                    import network
+
+                    detail.append(f"{name}：{network.failure_reason(exc)}")
+                except Exception:
+                    detail.append(f"{name}：失败")
+            print("[网络] 两条线路都不通 — " + "；".join(detail))
         return ""
     results.sort()
     best = results[0][1]
@@ -900,12 +911,22 @@ def _handle_message_inner(
                 break
             if _is_retryable(exc):
                 print(f"[中止] 模型接口连续失败：{exc}")
+                try:
+                    import network
+
+                    reason = network.failure_reason(exc)
+                except Exception:
+                    reason = "请求失败。"
                 answer = (
-                    "**模型接口连续几次连不上，我先停下了。**\n\n"
-                    "断的是 api.deepseek.com 的对话接口——每次你发消息，"
-                    "我都要先请求它一次。这条不通，我没法思考也没法回话。\n\n"
-                    "发 `/自检` 我会把 DNS、直连、代理逐项测一遍，"
-                    "直接告诉你是哪一环断了。"
+                    "**模型接口连不上，我先停下了。**\n\n"
+                    f"卡住的环节：{reason}\n\n"
+                    "这条命令不需要我思考，直接由程序执行，你现在就能试：\n"
+                    "- `/网络 direct` 强制直连\n"
+                    "- `/网络 proxy` 强制走梯子\n"
+                    "- `/网络 auto` 恢复自动\n"
+                    "- `/网络 test` 只测不改\n\n"
+                    "如果切换也都不通：把梯子切成「全局」模式，或直接关掉梯子——"
+                    "DeepSeek 在国内不需要梯子。"
                 )
                 break
             raise

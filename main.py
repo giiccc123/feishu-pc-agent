@@ -1006,10 +1006,12 @@ def _handle_event(data: P2ImMessageReceiveV1) -> None:
         _reply(message.message_id, f"**更早的对话压成了这些要点**\n\n{body}")
         return
 
-    if text in {"/网络", "/线路"}:
+    if text in {"/网络", "/线路"} or text.startswith("/网络 ") or text.startswith("/线路 "):
         from tools import _network_route
 
-        _reply(message.message_id, "**线路状态**\n\n" + _network_route("status"))
+        parts = text.replace("/线路", "/网络").split(maxsplit=1)
+        action = parts[1].strip().lower() if len(parts) > 1 else "status"
+        _reply(message.message_id, _network_route(action))
         return
 
     if text in {"/记忆"}:

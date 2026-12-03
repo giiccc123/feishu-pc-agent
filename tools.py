@@ -651,15 +651,19 @@ def _network_route(action: str = "status") -> str:
     if action not in ("auto", "direct", "proxy"):
         return "action 只支持 status / test / auto / direct / proxy。"
 
+    note = ""
     if action != "auto":
         import agent
 
         cost = agent.test_route(action, 3.0)
+        name = "直连" if action == "direct" else "代理"
         if cost is None:
-            name = "直连" if action == "direct" else "代理"
-            return f"{name}现在不通，没有切换，保持原样。"
+            # 探测只有 3 秒，可能误判；仍然允许强制，但要提醒
+            note = f"\n注意：{name}刚才没测通，已按你的要求强制使用。还是不行就发 /网络 auto。"
+        else:
+            note = f"\n{name}测试通过（{cost:.1f}s）。"
 
-    return network.set_forced_route(action)
+    return network.set_forced_route(action) + note
 
 
 def _find_files(keyword: str, root: str = "") -> str:
