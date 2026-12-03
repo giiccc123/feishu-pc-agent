@@ -35,7 +35,7 @@ mcp = McpManager()
 
 client = lark.Client.builder().app_id(config.FEISHU_APP_ID).app_secret(config.FEISHU_APP_SECRET).build()
 
-_executor = ThreadPoolExecutor(max_workers=2)
+_executor = ThreadPoolExecutor(max_workers=4)
 _task_lock = threading.Lock()  # 同一时间只跑一个任务，避免命令互相干扰
 _seen_ids: set[str] = set()
 
@@ -1121,6 +1121,25 @@ class _Tee:
         return getattr(self._stream, name)
 
 
+def _warmup_network() -> None:
+    """启动时先把模型域名解析一次，第一条消息就不用再等 DNS。"""
+    import socket
+    from urllib.parse import urlparse
+
+    try:
+        import config
+        import network
+
+        network.prefer_ipv4()
+        host = urlparse(config.DEEPSEEK_BASE_URL).hostname
+        if not host:
+            return
+        socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
+        print(f"[网络] 已解析 {host}")
+    except Exception:
+        pass
+
+
 def _setup_log_file() -> None:
     path = Path(__file__).with_name("运行日志.txt")
     try:
@@ -1220,6 +1239,7 @@ def main() -> None:
         print(f"内置工具: {len(all_tools())} 个（没有找到 mcp.json，未加载插件）")
     Scheduler(_run_scheduled).start()
     print("正在连接飞书长连接…")
+    threading.Thread(target=_warmup_network, daemon=True).start()
 
     event_handler = (
         lark.EventDispatcherHandler.builder("", "")

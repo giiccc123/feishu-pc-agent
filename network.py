@@ -4,9 +4,48 @@
 SakuraCat、Clash 这类软件在「系统代理」模式下就是这种情况，所以两边都要查。
 """
 
+import socket
 import urllib.error
 import urllib.request
 from urllib.parse import urlparse
+
+
+def prefer_ipv4() -> bool:
+    """把 IPv4 地址排在 IPv6 前面，进程内只打一次补丁。
+
+    国内不少网络 IPv6 是「半通」的：能解析、连不上。
+    连接时按地址列表逐个尝试，每个都要等满 connect 超时，
+    看起来就像卡了二三十秒，然后才重试成功。
+    """
+    if getattr(socket.getaddrinfo, "_fpa_patched", False):
+        return True
+    original = socket.getaddrinfo
+
+    def patched(host, port, family=0, type=0, proto=0, flags=0):
+        infos = original(host, port, family, type, proto, flags)
+        try:
+            return sorted(infos, key=lambda item: 0 if item[0] == socket.AF_INET else 1)
+        except Exception:
+            return infos
+
+    patched._fpa_patched = True
+    socket.getaddrinfo = patched
+    return True
+
+
+def resolve_ips(host: str, port: int = 443) -> list[str]:
+    """按连接顺序列出解析到的地址，出错时用来给人看。"""
+    try:
+        infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    except Exception:
+        return []
+    seen = []
+    for family, _, _, _, addr in infos:
+        tag = "IPv6" if family == socket.AF_INET6 else "IPv4"
+        item = f"{tag}:{addr[0]}"
+        if item not in seen:
+            seen.append(item)
+    return seen
 
 
 def proxies() -> dict:

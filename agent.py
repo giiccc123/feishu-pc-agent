@@ -7,19 +7,29 @@ from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Optional
+from urllib.parse import urlparse
 
 from openai import OpenAI
 
 import config
 from tools import IMAGE_PREFIX, all_tools, run_tool
 
+# 国内 IPv6 经常半通：能解析、连不上，连接时会逐个地址等满超时。
+# 把 IPv4 排到前面，一次就能连上。
+try:
+    import network
+
+    network.prefer_ipv4()
+except Exception:
+    pass
+
 
 def _make_client(ignore_proxy: bool = False) -> OpenAI:
-    # 分项超时：连不上时 10 秒就报错，不要傻等 180 秒让人以为死了
+    # 分项超时：连不上时几秒就报错，不要傻等十几秒让人以为死了
     import httpx
 
     limits = httpx.Timeout(
-        float(config.MODEL_TIMEOUT), connect=10.0, read=float(config.MODEL_TIMEOUT)
+        float(config.MODEL_TIMEOUT), connect=5.0, read=float(config.MODEL_TIMEOUT)
     )
     kwargs = {}
     if ignore_proxy:
@@ -54,7 +64,7 @@ def _make_proxy_client(url: str) -> OpenAI:
     import httpx
 
     limits = httpx.Timeout(
-        float(config.MODEL_TIMEOUT), connect=10.0, read=float(config.MODEL_TIMEOUT)
+        float(config.MODEL_TIMEOUT), connect=5.0, read=float(config.MODEL_TIMEOUT)
     )
     return OpenAI(
         api_key=config.DEEPSEEK_API_KEY,
@@ -524,12 +534,22 @@ def _ask_model(messages: list[dict], attempts: int = 3, tools: Optional[list] = 
                 continue
             if attempt == attempts - 1:
                 raise
-            wait = 3 * (attempt + 1)
+            # 连不上属于「立即重试可能就通了」，等 1 秒；其他错误退避得久一点
+            fast = "Timeout" in type(exc).__name__ or "Connect" in type(exc).__name__
+            wait = 1 if fast else 3 * (attempt + 1)
             cause = exc.__cause__
             detail = f"{exc.__class__.__name__}: {exc}"
             if cause:
                 detail += f" ← {cause.__class__.__name__}: {cause}"
             print(f"[重试] 模型调用失败（{detail[:200]}），{wait} 秒后重试")
+            if fast:
+                try:
+                    import network
+
+                    host = urlparse(config.DEEPSEEK_BASE_URL).hostname or "api.deepseek.com"
+                    print(f"[网络] {host} 解析到：{'、'.join(network.resolve_ips(host)) or '解析失败'}")
+                except Exception:
+                    pass
             time.sleep(wait)
     raise last if last else RuntimeError("模型调用失败")
 
