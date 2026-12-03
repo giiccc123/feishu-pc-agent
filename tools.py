@@ -758,6 +758,13 @@ def _run_command(command: str, approve: Optional[Approve]) -> str:
             )
 
     try:
+        # 让命令跑在自己的进程组里，超时才能连子进程一起收拾干净
+        extra = {}
+        if os.name == "nt":
+            extra["creationflags"] = 0x00000200  # CREATE_NEW_PROCESS_GROUP
+        else:
+            extra["start_new_session"] = True
+
         proc = subprocess.Popen(
             command,
             shell=True,
@@ -765,24 +772,35 @@ def _run_command(command: str, approve: Optional[Approve]) -> str:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             env=_child_env(),
+            **extra,
         )
         try:
             stdout, stderr = proc.communicate(timeout=config.COMMAND_TIMEOUT)
         except subprocess.TimeoutExpired:
-            # 只杀 shell 不够：子进程会变成孤儿继续跑。
-            # 用 taskkill 连整棵进程树一起结束，Windows 上才干净。
+            # 只杀 shell 不够：子进程会变成孤儿、还占着管道，
+            # 导致这里又白等一轮。要连整棵进程树一起结束。
             if os.name == "nt":
                 subprocess.run(
                     ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
                     capture_output=True,
-                    timeout=20,
+                    timeout=15,
                 )
             else:
-                proc.kill()
+                try:
+                    import signal
+
+                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                except Exception:
+                    proc.kill()
             try:
-                proc.communicate(timeout=10)
+                proc.communicate(timeout=3)
             except Exception:
-                pass
+                # 还有残留就放弃收尾，绝不在这里继续等
+                for stream in (proc.stdout, proc.stderr):
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
             return f"命令超时（>{config.COMMAND_TIMEOUT}s），已连同子进程一起结束：{command}"
     except FileNotFoundError:
         return f"命令不存在：{command}"

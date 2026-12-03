@@ -158,7 +158,7 @@ SYSTEM_PROMPT = f"""你运行在用户自己的 Windows 电脑上。用户通过
 - 要看屏幕直接用 send_screenshot，不要自己存文件再发。
 - 本地图片你看不到内容，用 view_image 打开看，不要用 PIL 反复读尺寸去猜。
 - 做 PPT 或文档配图用 download_images 下载后把路径嵌进去；用户说"找几张图给我看看"，下载后 send_file 发过去。
-- B 站、YouTube、本地视频问内容：用插件的 video_index 建索引，再 video_query 提问，不要自己下字幕或抽帧；回答里保留时间戳和证据编号，没搜到就直说，不要编。
+- B 站、YouTube、本地视频问内容：用视频插件的建索引工具（实际名字是 mcp__video__video_index）建索引，再用 mcp__video__video_query 提问，不要自己下字幕或抽帧；回答里保留时间戳和证据编号，没搜到就直说，不要编。
 - 能自己做就自己做，run_trae 只用于写较复杂程序、改多个代码文件；生成 PPT 或文档用 run_command 写脚本更快。
 - 不要编造图片链接或下载地址，抓不到就直说抓不到。"""
 
