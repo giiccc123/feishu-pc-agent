@@ -71,12 +71,12 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "find_files",
-            "description": "按名字找文件或文件夹。用户说某个文件/文件夹存在但你没看到时，先用这个全盘找一遍，不要直接回答没有。",
+            "description": "按名字找文件或文件夹。用户说文件在但没看到时先找一遍，别直接说没有。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "keyword": {"type": "string", "description": "文件名或文件夹名的一部分，支持中文"},
-                    "root": {"type": "string", "description": "从哪个目录开始找，默认搜工作目录、桌面、下载、文档"},
+                    "keyword": {"type": "string"},
+                    "root": {"type": "string"},
                 },
                 "required": ["keyword"],
             },
@@ -86,12 +86,10 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "read_script",
-            "description": "查看录制脚本的摘要：总步数、时长、开头和结尾各自做了什么。用户问脚本有多长、里面有什么步骤时用它，不要去 read_file 读原始 json（那里面有截图数据，会被截断导致数错步数）。",
+            "description": "看录制脚本摘要：步数、时长、首尾步骤。别用 read_file 读原始 json，截图数据会把内容截断。",
             "parameters": {
                 "type": "object",
-                "properties": {
-                    "name": {"type": "string", "description": "脚本名称，例如 崩坏3签到；也可以给完整路径"}
-                },
+                "properties": {"name": {"type": "string"}},
                 "required": ["name"],
             },
         },
@@ -108,19 +106,16 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "run_parallel",
-            "description": "把一件大任务拆成几个互不依赖的子任务，同时交给多个子代理去查。只有单个流程确实做不完时才用（比如要同时调研五六个互不相关的方向、或要逐条分析大量文件）。子代理只能查资料、读文件、看视频，不能操作鼠标。调用后系统会先问用户是否允许，用户拒绝就自己按顺序做。",
+            "description": "把大任务拆成互不依赖的子任务并行查。子代理只能查资料、读文件、看视频，不能操作鼠标。调用前会先问用户。",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "tasks": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "子任务列表，每条独立完整、互不依赖，写清楚要什么结论",
+                        "description": "子任务列表，各自独立完整",
                     },
-                    "why": {
-                        "type": "string",
-                        "description": "一句话说明为什么要并行，会展示给用户看",
-                    },
+                    "why": {"type": "string", "description": "为什么并行，给用户看"},
                 },
                 "required": ["tasks"],
             },
@@ -170,12 +165,12 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "remember",
-            "description": "把用户明确说过、以后还用得上的事实记下来（常用目录、偏好、账号习惯）。只记用户说的，不要把你自己的猜测当事实写进去。重启后依然记得。",
+            "description": "记下用户明确说过、以后还用得上的事实（目录、偏好）。只记用户说的，别记你的猜测。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "key": {"type": "string", "description": "简短名字，比如「我的工作目录」「用户偏好」"},
-                    "value": {"type": "string", "description": "要记住的内容，一句话"},
+                    "key": {"type": "string"},
+                    "value": {"type": "string"},
                 },
                 "required": ["key", "value"],
             },
@@ -185,12 +180,12 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "recall",
-            "description": "在长期记忆里查以前发生过什么、记过什么。用户问「上次那个事弄完了吗」「我之前说过什么」时用它。",
+            "description": "查长期记忆：以前做过什么、记过什么。用户问「上次那个事」时用它。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "关键词，比如「更新」「工作目录」；留空则列出最近的"},
-                    "limit": {"type": "integer", "description": "最多返回几条，默认 8"},
+                    "query": {"type": "string"},
+                    "limit": {"type": "integer"},
                 },
             },
         },
@@ -213,17 +208,16 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "task_env",
-            "description": "管理本次任务专用的临时环境变量。只影响这次任务里 run_command 启动的命令，任务结束自动清空；不会写进主程序、不会改系统变量、不需要管理员权限。需要临时给某条命令加 PATH、PYTHONPATH、FFMPEG_PATH 之类时用它，绝对不要用 setx。",
+            "description": "给本次任务的命令临时加环境变量，任务结束自动清空。改 PATH 用 prepend，绝不要用 setx。",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
                         "enum": ["set", "prepend", "append", "unset", "list"],
-                        "description": "set 直接设值；prepend/append 在原有值前后拼接（改 PATH 用这个）；unset 移除；list 查看",
                     },
-                    "name": {"type": "string", "description": "变量名，比如 PATH"},
-                    "value": {"type": "string", "description": "变量值；unset/list 时可以留空"},
+                    "name": {"type": "string"},
+                    "value": {"type": "string"},
                 },
                 "required": ["action"],
             },
@@ -245,12 +239,10 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "find_app",
-            "description": "在桌面和开始菜单里按关键字搜索程序，返回候选路径。用户说“打开某某”但不知道路径时先用它。",
+            "description": "在桌面和开始菜单按关键字找程序，返回候选路径。",
             "parameters": {
                 "type": "object",
-                "properties": {
-                    "keyword": {"type": "string", "description": "程序名关键字，如 崩坏 或 Trae"}
-                },
+                "properties": {"keyword": {"type": "string"}},
                 "required": ["keyword"],
             },
         },
@@ -259,15 +251,12 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "open_app",
-            "description": "打开一个程序或快捷方式。参数可以是 find_app 返回的完整路径，也可以是程序名关键字。打开游戏或游戏启动器时，把 elevated 设为 true，用 Windows 计划任务静默提权，避免弹 UAC。",
+            "description": "打开程序。游戏或启动器用 elevated=true 静默提权，避免弹 UAC。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "target": {"type": "string", "description": "完整路径或程序名"},
-                    "elevated": {
-                        "type": "boolean",
-                        "description": "是否用管理员权限静默启动（游戏启动器建议 true）",
-                    },
+                    "target": {"type": "string"},
+                    "elevated": {"type": "boolean"},
                 },
                 "required": ["target"],
             },
@@ -285,15 +274,15 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "zoom",
-            "description": "把截图上的一块区域原尺寸裁出来放大，专门用来读小字、看清按钮文字。坐标沿用最近一次截图；放大之后可以直接按这张放大图的坐标点击，程序会自动换算。需要先开启接管模式。",
+            "description": "裁出截图的一块并放大，用来读小字。坐标沿用上一张截图，之后可直接按放大图坐标点击。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "x": {"type": "integer", "description": "区域左上角横坐标（最近截图里的像素）"},
-                    "y": {"type": "integer", "description": "区域左上角纵坐标"},
-                    "w": {"type": "integer", "description": "区域宽度，建议 300-800"},
-                    "h": {"type": "integer", "description": "区域高度，建议 200-500"},
-                    "scale": {"type": "number", "description": "放大倍数，默认 2，最多 4"},
+                    "x": {"type": "integer"},
+                    "y": {"type": "integer"},
+                    "w": {"type": "integer"},
+                    "h": {"type": "integer"},
+                    "scale": {"type": "number"},
                 },
                 "required": ["x", "y", "w", "h"],
             },
@@ -303,13 +292,13 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "mouse_click",
-            "description": "在屏幕坐标 (x, y) 处点击鼠标。坐标用最近一次截图里看到的像素坐标即可，截图会被缩放，程序会自动换算成真实屏幕坐标。需要先开启接管模式。",
+            "description": "点击截图里的坐标，程序自动换算真实屏幕。需要先开启接管模式。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "x": {"type": "integer", "description": "横坐标"},
-                    "y": {"type": "integer", "description": "纵坐标"},
-                    "double": {"type": "boolean", "description": "是否双击，默认否"},
+                    "x": {"type": "integer"},
+                    "y": {"type": "integer"},
+                    "double": {"type": "boolean"},
                 },
                 "required": ["x", "y"],
             },
@@ -357,15 +346,12 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "ui_dump",
-            "description": "列出窗口里的按钮、输入框、菜单等可点元素，带精确坐标（坐标可直接给 mouse_click 用）。比截图便宜好几倍，坐标还不会错。看界面时先用它；返回说控件树是空的（Electron、Qt、游戏），再改用 screenshot。",
+            "description": "列出窗口里的可点元素和精确坐标，比截图省 token。返回控件树为空（Electron/Qt/游戏）就改用 screenshot。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "window_keyword": {
-                        "type": "string",
-                        "description": "窗口标题的一部分，留空就是当前前台窗口",
-                    },
-                    "limit": {"type": "integer", "description": "最多列多少个，默认 60"},
+                    "window_keyword": {"type": "string"},
+                    "limit": {"type": "integer"},
                 },
             },
         },
@@ -374,33 +360,15 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "ocr_screen",
-            "description": "识别屏幕上的文字并给出坐标（坐标可直接给 mouse_click 用）。用于控件树读不到、但画面上有字的情况（Electron 应用、网页、弹窗、视频字幕）。比直接发截图省 token。第一次调用会自动装 OCR 组件。",
+            "description": "识别屏幕文字并给坐标，用于控件树读不到的场景（Electron、网页、弹窗、字幕）。首次调用自动装组件。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "x": {"type": "integer", "description": "左上角横坐标，留空则整屏"},
-                    "y": {"type": "integer", "description": "左上角纵坐标"},
-                    "w": {"type": "integer", "description": "区域宽度"},
-                    "h": {"type": "integer", "description": "区域高度"},
+                    "x": {"type": "integer"},
+                    "y": {"type": "integer"},
+                    "w": {"type": "integer"},
+                    "h": {"type": "integer"},
                 },
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "find_element",
-            "description": "用 Windows UI Automation 在界面里按控件名称查找按钮、菜单、输入框，返回它们的类型和屏幕中心坐标。比截图更准更快。注意：游戏画面（DirectX 自绘）查不到，游戏要用截图。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "name": {"type": "string", "description": "控件名称或其中一部分，如 签到、开始游戏"},
-                    "control_type": {
-                        "type": "string",
-                        "description": "可选，限定控件类型，如 Button、Edit、MenuItem",
-                    },
-                },
-                "required": ["name"],
             },
         },
     },
@@ -408,15 +376,12 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "click_element",
-            "description": "按控件名称找到按钮并点击它的中心，比截图算坐标更可靠。游戏内按钮查不到，游戏请用 screenshot + mouse_click。需要先开启接管模式。",
+            "description": "按控件名找到并点击它的中心，比截图算坐标可靠。游戏里查不到。需要先开启接管模式。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "name": {"type": "string", "description": "控件名称或其中一部分"},
-                    "control_type": {
-                        "type": "string",
-                        "description": "可选，限定控件类型，如 Button、Edit",
-                    },
+                    "name": {"type": "string"},
+                    "control_type": {"type": "string"},
                 },
                 "required": ["name"],
             },
@@ -426,15 +391,12 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "run_macro",
-            "description": "回放之前录制好的操作脚本（例如每日签到流程）。回放时会逐步核对画面，界面一变就停下。只在用户明确要求跑某个脚本时使用。",
+            "description": "回放录制好的操作脚本，逐步核对画面，界面变了就停。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "name": {"type": "string", "description": "脚本名称，例如 崩坏3签到；也可以给完整路径"},
-                    "verify": {
-                        "type": "boolean",
-                        "description": "是否核对画面，默认 true，不要关",
-                    },
+                    "name": {"type": "string"},
+                    "verify": {"type": "boolean"},
                 },
                 "required": ["name"],
             },
@@ -469,12 +431,12 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "download_images",
-            "description": "按关键词上网搜图并下载到本地，返回图片路径。做 PPT、文档需要配图时用。不需要高清，够看即可。",
+            "description": "按关键词搜图并下载到本地，返回路径。做 PPT、文档配图时用。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "图片关键词，例如 赛博朋克城市"},
-                    "count": {"type": "integer", "description": "下载几张，默认 3，最多 8"},
+                    "query": {"type": "string"},
+                    "count": {"type": "integer"},
                 },
                 "required": ["query"],
             },
@@ -484,18 +446,12 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "search_papers",
-            "description": "检索最新学术论文（arXiv），按投稿时间倒序返回标题、作者、日期、摘要、链接。用户要「找论文」「最新研究」时用它，比 web_search 准得多。关键词用英文。",
+            "description": "查 arXiv 最新论文，倒序返回标题、作者、日期、摘要、链接。关键词用英文。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": {
-                        "type": "string",
-                        "description": "英文关键词，例如 decryption mechanism、large language model",
-                    },
-                    "count": {
-                        "type": "integer",
-                        "description": "返回几篇，默认 5，最多 20",
-                    },
+                    "query": {"type": "string"},
+                    "count": {"type": "integer"},
                 },
                 "required": ["query"],
             },
@@ -505,32 +461,17 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "web_search",
-            "description": "联网搜索，返回标题、网址、摘要。默认搜网页；提到 B站/视频会加搜B站，提到 GitHub/仓库/源码会加搜代码仓库。查资料、找教程、找视频都先用它，再用 fetch_url 打开具体页面。",
+            "description": "联网搜索，返回标题、网址、摘要。查资料、找教程、找视频先用它。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "搜索关键词"},
-                    "count": {
-                        "type": "integer",
-                        "description": "每个来源返回几条，默认 5",
-                    },
+                    "query": {"type": "string"},
+                    "count": {"type": "integer"},
                     "source": {
                         "type": "string",
-                        "enum": [
-                            "auto",
-                            "searxng",
-                            "web",
-                            "bilibili",
-                            "github",
-                            "wiki",
-                            "stack",
-                        ],
-                        "description": "搜索来源，默认 auto 自动判断",
+                        "enum": ["auto", "searxng", "web", "bilibili", "github", "wiki", "stack"],
                     },
-                    "days": {
-                        "type": "integer",
-                        "description": "只看最近几天的结果，0 表示不限",
-                    },
+                    "days": {"type": "integer"},
                 },
                 "required": ["query"],
             },
@@ -540,20 +481,13 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "fetch_url",
-            "description": "抓取网页并转成干净的 Markdown（自动去掉导航、广告、页脚）。查资料、读文档、看文章用它。B站链接走官方接口拿标题和简介，GitHub 仓库直接取原始 README。",
+            "description": "抓网页转成干净的 Markdown。B 站取官方简介，GitHub 取 README。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "url": {"type": "string", "description": "完整网址，以 http:// 或 https:// 开头"},
-                    "max_chars": {
-                        "type": "integer",
-                        "description": "最多返回多少字，默认 4000",
-                    },
-                    "mode": {
-                        "type": "string",
-                        "enum": ["markdown", "text"],
-                        "description": "markdown 保留标题列表链接（默认），text 只要纯文字更省 token",
-                    },
+                    "url": {"type": "string"},
+                    "max_chars": {"type": "integer"},
+                    "mode": {"type": "string", "enum": ["markdown", "text"]},
                 },
                 "required": ["url"],
             },
@@ -563,22 +497,13 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "run_trae",
-            "description": "调用电脑上的 TRAE CLI（traecli）执行一个任务，例如生成 PPT、写代码、整理文档。它会自己写代码并运行，把文件存到工作目录。适合比较复杂、需要多步编码的产出。",
+            "description": "调用本地 traecli 执行复杂任务（写代码、生成 PPT、整理文档），产物存到工作目录。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "prompt": {
-                        "type": "string",
-                        "description": "交给 TRAE 的完整需求，要写清楚产物路径和格式",
-                    },
-                    "workdir": {
-                        "type": "string",
-                        "description": "工作目录，默认就是配置里的工作目录",
-                    },
-                    "timeout": {
-                        "type": "integer",
-                        "description": "最多等多少秒，默认 600，最大 1800",
-                    },
+                    "prompt": {"type": "string"},
+                    "workdir": {"type": "string"},
+                    "timeout": {"type": "integer"},
                 },
                 "required": ["prompt"],
             },
@@ -605,15 +530,12 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "wait_process",
-            "description": "等待某个程序进程出现，用于点完开始游戏后确认游戏真的起来了。最多 120 秒。返回是否出现，以及等待期间新冒出来的进程名。",
+            "description": "等某个进程出现，点完开始游戏后用它确认真的起来了。返回是否出现和新冒出的进程。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "keyword": {
-                        "type": "string",
-                        "description": "进程名关键字，如 BH3、崩坏；留空则只报告新出现的进程",
-                    },
-                    "timeout": {"type": "integer", "description": "最多等多少秒，默认 60"},
+                    "keyword": {"type": "string"},
+                    "timeout": {"type": "integer"},
                 },
             },
         },
@@ -2441,29 +2363,6 @@ def _ocr_screen(x: int = None, y: int = None, w: int = None, h: int = None) -> s
     return f"识别到 {len(lines)} 行文字：\n" + "\n".join(item[2] for item in lines[:60])
 
 
-def _find_element(name: str, control_type: str = "") -> str:
-    try:
-        elements, where = _uia_find(name, control_type)
-    except Exception as exc:
-        return f"UI Automation 不可用：{exc}"
-
-    if not elements:
-        return f"在{where}里没找到名称含「{name}」的控件，改用截图定位。"
-
-    lines = []
-    for element in elements[:10]:
-        try:
-            rect = element.rectangle()
-            cx = (rect.left + rect.right) // 2
-            cy = (rect.top + rect.bottom) // 2
-            lines.append(
-                f"[{element.element_info.control_type}] {element.window_text()[:30]} 中心=({cx},{cy})"
-            )
-        except Exception:
-            continue
-    return f"在{where}找到 {len(lines)} 个：\n" + "\n".join(lines)
-
-
 def _click_element(name: str, control_type: str = "") -> str:
     try:
         elements, where = _uia_find(name, control_type)
@@ -2645,8 +2544,6 @@ def run_tool(
             return _ocr_screen(
                 args.get("x"), args.get("y"), args.get("w"), args.get("h")
             )
-        if name == "find_element":
-            return _find_element(args["name"], args.get("control_type", ""))
         if name == "click_element":
             return _click_element(args["name"], args.get("control_type", ""))
         return f"未知工具: {name}"
