@@ -486,6 +486,21 @@ def _run_scheduled(task: dict) -> None:
         print("[定时] 还没有已知会话，先手动在飞书里发一条消息")
         return
 
+    # 定时任务同样会动鼠标键盘，必须和聊天任务排队，
+    # 否则两边同时截图点击，结果一定是乱的。
+    if not _task_lock.acquire(timeout=120):
+        print("[定时] 等了 2 分钟还有任务在跑，这次先跳过")
+        return
+    try:
+        _run_scheduled_inner(chat_id, task)
+    finally:
+        try:
+            _task_lock.release()
+        except RuntimeError:
+            pass
+
+
+def _run_scheduled_inner(chat_id: str, task: dict) -> None:
     command = str(task.get("command") or "").strip()
     macro = str(task.get("macro") or "").strip()
 
@@ -609,7 +624,7 @@ def _friendly_error(exc: Exception) -> str:
             "连不上 DeepSeek 的服务器。\n"
             "多为网络或 DNS 问题：关掉代理软件、换个网络，再发 /自检 看是哪一环断的。"
         )
-    if "416" in text or "429" in text:
+    if "429" in text or "rate limit" in low:
         return "请求太频繁被限流了，等十几秒再发。"
     return f"执行出错：{name}: {text[:150]}"
 
@@ -1101,8 +1116,18 @@ class _Tee:
 
 
 def _setup_log_file() -> None:
+    path = Path(__file__).with_name("运行日志.txt")
     try:
-        fp = Path(__file__).with_name("运行日志.txt").open("a", encoding="utf-8")
+        # 日志只追加不清，跑几个月能到几个 G，超过 5MB 就换一份旧档
+        if path.exists() and path.stat().st_size > 5 * 1024 * 1024:
+            old = path.with_name("运行日志.1.txt")
+            try:
+                if old.exists():
+                    old.unlink()
+                path.replace(old)
+            except Exception:
+                pass
+        fp = path.open("a", encoding="utf-8")
     except Exception:
         return
     sys.stdout = _Tee(sys.stdout, fp)

@@ -836,19 +836,38 @@ def _run_command(command: str, approve: Optional[Approve]) -> str:
             )
 
     try:
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             command,
             shell=True,
             cwd=str(config.WORKSPACE),
-            capture_output=True,
-            timeout=config.COMMAND_TIMEOUT,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             env=_child_env(),
         )
-    except subprocess.TimeoutExpired:
-        return f"命令超时（>{config.COMMAND_TIMEOUT}s）：{command}"
-    output = _decode(proc.stdout) + _decode(proc.stderr)
+        try:
+            stdout, stderr = proc.communicate(timeout=config.COMMAND_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            # 只杀 shell 不够：子进程会变成孤儿继续跑。
+            # 用 taskkill 连整棵进程树一起结束，Windows 上才干净。
+            if os.name == "nt":
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                    capture_output=True,
+                    timeout=20,
+                )
+            else:
+                proc.kill()
+            try:
+                proc.communicate(timeout=10)
+            except Exception:
+                pass
+            return f"命令超时（>{config.COMMAND_TIMEOUT}s），已连同子进程一起结束：{command}"
+    except FileNotFoundError:
+        return f"命令不存在：{command}"
+    returncode = proc.returncode
+    output = _decode(stdout) + _decode(stderr)
     output = output.strip() or "（无输出）"
-    return _clip(f"退出码 {proc.returncode}\n{output}")
+    return _clip(f"退出码 {returncode}\n{output}")
 
 
 def _app_dirs() -> list[Path]:
