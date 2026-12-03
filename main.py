@@ -228,6 +228,15 @@ def _self_check() -> str:
         if key.lower() in ("http_proxy", "https_proxy", "all_proxy")
     }
     lines.append(f"代理变量：{proxies if proxies else '无'}")
+    try:
+        import network
+
+        lines.append(
+            "线路：当前代理 "
+            f"{network.proxy_url() or '关'}；上次走通 {network.preferred_route() or '未记录'}"
+        )
+    except Exception:
+        pass
 
     started = time.time()
     try:

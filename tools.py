@@ -1319,14 +1319,59 @@ _UA = (
 
 # 共用 cookie，B 站这类站点先访问首页拿到 buvid 才不返回 412
 _COOKIE_JAR = http.cookiejar.CookieJar()
-_OPENER = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(_COOKIE_JAR))
 _BILI_WARMED = False
+
+# 每个站点记住上次走通的线路，10 分钟内优先用它，避免每次都试错
+_ROUTE_CACHE: dict[str, tuple[str, float]] = {}
+_ROUTE_TTL = 600
+
+
+def _route_order(host: str) -> list[str]:
+    """先试上次走通的那条，再试另一条。"""
+    try:
+        import network
+
+        has_proxy = bool(network.proxy_url())
+    except Exception:
+        has_proxy = False
+
+    cached = _ROUTE_CACHE.get(host)
+    first = "direct"
+    if cached and time.time() - cached[1] < _ROUTE_TTL:
+        first = cached[0]
+        if first == "proxy" and not has_proxy:
+            first = "direct"
+
+    order = [first]
+    for route in ("direct", "proxy"):
+        if route != first and (route == "direct" or has_proxy):
+            order.append(route)
+    return order
+
+
+def _remember_route(host: str, route: str) -> None:
+    _ROUTE_CACHE[host] = (route, time.time())
+    if len(_ROUTE_CACHE) > 200:
+        for key in list(_ROUTE_CACHE)[:100]:
+            _ROUTE_CACHE.pop(key, None)
+
+
+def _fetch_once(url: str, timeout: float, headers: dict, route: str):
+    """按指定线路取一次，返回 (原始字节, 响应头)。"""
+    import network
+
+    request = urllib.request.Request(url, headers=headers)
+    cookie = urllib.request.HTTPCookieProcessor(_COOKIE_JAR)
+    with network.opener(route, [cookie]).open(request, timeout=timeout) as response:
+        raw = response.read(6_000_000)
+        head = response.headers
+    return raw, head
 
 
 def _http_get(url: str, timeout: int = 25, referer: str = "") -> str:
     import gzip
     import zlib
-    from urllib.request import Request, urlopen
+    from urllib.parse import urlparse
 
     headers = {
         "User-Agent": _UA,
@@ -1341,11 +1386,26 @@ def _http_get(url: str, timeout: int = 25, referer: str = "") -> str:
     if referer:
         headers["Referer"] = referer
 
-    request = Request(url, headers=headers)
-    with _OPENER.open(request, timeout=timeout) as response:
-        raw = response.read(6_000_000)
-        encoding = (response.headers.get("Content-Encoding") or "").lower()
-        charset = response.headers.get_content_charset() or ""
+    host = urlparse(url).hostname or ""
+    order = _route_order(host)
+    raw = b""
+    head = None
+    last: Optional[Exception] = None
+    for index, route in enumerate(order):
+        # 还有备用线路时，第一条别等太久，快速失败好换路
+        budget = min(timeout, 6) if len(order) > 1 and index == 0 else timeout
+        try:
+            raw, head = _fetch_once(url, budget, headers, route)
+            _remember_route(host, route)
+            break
+        except Exception as exc:
+            last = exc
+            continue
+    if head is None:
+        raise last if last else RuntimeError("请求失败")
+
+    encoding = (head.get("Content-Encoding") or "").lower()
+    charset = head.get_content_charset() or ""
 
     if "gzip" in encoding:
         try:
@@ -1804,9 +1864,21 @@ def _download_images(query: str, count: int = 3) -> str:
         if len(saved) >= limit:
             break
         try:
-            request = Request(url, headers={"User-Agent": "Mozilla/5.0", "Referer": "https://cn.bing.com/"})
-            with urlopen(request, timeout=20) as response:
-                data = response.read(8_000_000)
+            headers = {"User-Agent": "Mozilla/5.0", "Referer": "https://cn.bing.com/"}
+            from urllib.parse import urlparse as _parse
+
+            host = _parse(url).hostname or ""
+            data = b""
+            for _i, _route in enumerate(_route_order(host)):
+                _budget = 8 if _i == 0 else 20
+                try:
+                    data, _ = _fetch_once(url, _budget, headers, _route)
+                    _remember_route(host, _route)
+                    break
+                except Exception:
+                    continue
+            if not data:
+                continue
             if len(data) < 15_000:
                 continue
             suffix = ".jpg"

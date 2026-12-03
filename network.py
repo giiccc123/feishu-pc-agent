@@ -128,5 +128,73 @@ def status_text(with_probe: bool = True) -> str:
     return "\n".join(lines)
 
 
+def opener(route: str, extra_handlers=None):
+    """按线路返回 urllib opener。
+
+    direct 明确不走代理；proxy 明确用当前代理地址。
+    这样不依赖「系统代理有没有生效」，中途开关梯子也能立刻反映。
+    """
+    handlers = list(extra_handlers or [])
+    if route == "proxy":
+        url = proxy_url()
+        if url:
+            handlers.append(
+                urllib.request.ProxyHandler({"http": url, "https": url})
+            )
+            return urllib.request.build_opener(*handlers)
+    handlers.append(urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener(*handlers)
+
+
+_STATE_FILE = None
+
+
+def _state_path():
+    global _STATE_FILE
+    if _STATE_FILE is None:
+        from pathlib import Path
+
+        _STATE_FILE = Path(__file__).resolve().parent / "网络线路.json"
+    return _STATE_FILE
+
+
+def _read_state() -> dict:
+    try:
+        import json
+
+        data = json.loads(_state_path().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _write_state(data: dict) -> None:
+    try:
+        import json
+
+        _state_path().write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def preferred_route() -> str:
+    route = str(_read_state().get("route", ""))
+    return route if route in ("direct", "proxy") else ""
+
+
+def set_preferred_route(route: str) -> None:
+    """记住这次能通的线路，同时记下当时的代理状态。"""
+    if route not in ("direct", "proxy"):
+        return
+    import time
+
+    _write_state({"route": route, "proxy": proxy_url(), "t": int(time.time())})
+
+
+def proxy_changed() -> bool:
+    """梯子被打开或关掉了吗？和上次记录的代理地址比一下。"""
+    return str(_read_state().get("proxy", "")) != proxy_url()
+
+
 if __name__ == "__main__":
     print(status_text())

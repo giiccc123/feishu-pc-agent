@@ -77,22 +77,24 @@ def _make_proxy_client(url: str) -> OpenAI:
 
 _CLIENTS: dict[str, OpenAI] = {}
 _last_good: str = ""
-_ROUTE_FILE = Path(__file__).with_name("网络线路.json")
+_probe_lock = threading.Lock()
+_last_probe = 0.0
 
 
 def _load_preferred_route() -> str:
-    """上次成功的线路，存下来，重启后不用再试错一遍。"""
     try:
-        data = json.loads(_ROUTE_FILE.read_text(encoding="utf-8"))
-        route = str(data.get("route", ""))
-        return route if route in ("direct", "proxy") else ""
+        import network
+
+        return network.preferred_route()
     except Exception:
         return ""
 
 
 def _save_preferred_route(route: str) -> None:
     try:
-        _ROUTE_FILE.write_text(json.dumps({"route": route}), encoding="utf-8")
+        import network
+
+        network.set_preferred_route(route)
     except Exception:
         pass
 
@@ -100,12 +102,23 @@ def _save_preferred_route(route: str) -> None:
 _last_good = _load_preferred_route()
 
 
-def probe_routes(timeout: float = 4.0) -> str:
-    """启动时各试一次，记住哪条线路现在真能连上。
+def probe_routes(timeout: float = 4.0, quiet: bool = False) -> str:
+    """各试一次，记住哪条线路现在真能连上。
 
     打开梯子之后，直连可能被 TUN 劫持、代理可能按规则又走回直连，
     光看「代理开没开」判断不了，只能真连一次。
     """
+    global _last_probe
+    if not _probe_lock.acquire(blocking=False):
+        return _last_good
+    try:
+        _last_probe = time.time()
+        return _probe_routes_locked(timeout, quiet)
+    finally:
+        _probe_lock.release()
+
+
+def _probe_routes_locked(timeout: float, quiet: bool) -> str:
     import httpx
 
     try:
@@ -141,18 +154,27 @@ def probe_routes(timeout: float = 4.0) -> str:
                 pass
 
     if not results:
-        print("[网络] 直连和代理都连不上 DeepSeek")
+        if not quiet:
+            print("[网络] 直连和代理都连不上 DeepSeek")
         return ""
     results.sort()
     best = results[0][1]
-    detail = "、".join(
-        f"{'直连' if route == 'direct' else '代理'} {cost:.1f}s" for cost, route in results
-    )
-    print(f"[网络] 线路探测：{detail} → 先用{'直连' if best == 'direct' else '代理'}")
+    if not quiet:
+        detail = "、".join(
+            f"{'直连' if route == 'direct' else '代理'} {cost:.1f}s" for cost, route in results
+        )
+        print(f"[网络] 线路探测：{detail} → 先用{'直连' if best == 'direct' else '代理'}")
     global _last_good
     _last_good = best
     _save_preferred_route(best)
     return best
+
+
+def _probe_async() -> None:
+    """梯子被开关之后，后台重新探一次，不耽误当前这条消息。"""
+    if time.time() - _last_probe < 10:
+        return
+    threading.Thread(target=probe_routes, kwargs={"timeout": 3.0, "quiet": True}, daemon=True).start()
 
 
 def _client(route: str) -> OpenAI:
@@ -180,22 +202,29 @@ def _client(route: str) -> OpenAI:
 
 
 def _routes() -> list[str]:
-    """可用线路。开了代理就两条都能试，没开就只有直连。
+    """当前该试的线路，按可能性排序。
 
-    上次成功的线路排最前，省掉一次失败等待。
+    梯子随时会被开关，所以每次调用都重新读一次代理状态：
+    代理没了就只走直连；刚打开或刚关掉就后台重探一次。
     """
     try:
         import network
 
-        has_proxy = bool(network.proxy_url())
+        proxy = network.proxy_url()
+        changed = network.proxy_changed()
+        saved = network.preferred_route()
     except Exception:
-        has_proxy = False
+        proxy, changed, saved = "", False, ""
 
-    routes = ["direct"] + (["proxy"] if has_proxy else [])
-    if _last_good in routes:
-        routes.remove(_last_good)
-        routes.insert(0, _last_good)
-    return routes
+    if changed:
+        _probe_async()
+
+    available = ["direct"] + (["proxy"] if proxy else [])
+    first = saved or _last_good
+    if first in available:
+        available.remove(first)
+        available.insert(0, first)
+    return available
 
 
 SYSTEM_PROMPT = f"""你运行在用户自己的 Windows 电脑上。用户通过飞书手机端发消息，你要在他电脑上把事做完再回复。
@@ -560,7 +589,6 @@ def _ask_model(messages: list[dict], attempts: int = 3, tools: Optional[list] = 
     global _last_good
 
     last: Optional[Exception] = None
-    routes = _routes()
     index = 0
     attached = sum(
         1
@@ -571,6 +599,9 @@ def _ask_model(messages: list[dict], attempts: int = 3, tools: Optional[list] = 
     if attached:
         print(f"[图片] 本次请求附带 {attached} 张截图")
     for attempt in range(attempts):
+        # 每一轮都重新算可用线路：用户可能刚开或刚关梯子
+        routes = _routes()
+        index = min(index, len(routes) - 1)
         route = routes[index]
         model = config.VISION_MODEL if _has_image(messages) else config.DEEPSEEK_MODEL
         print(f"[模型] 请求中…（{model}，{'直连' if route == 'direct' else '代理'}）")
