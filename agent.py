@@ -213,8 +213,17 @@ def _routes() -> list[str]:
         proxy = network.proxy_url()
         changed = network.proxy_changed()
         saved = network.preferred_route()
+        forced = network.forced_route()
+        host = urlparse(config.DEEPSEEK_BASE_URL).hostname or ""
+        bypass = network.bypass_proxy(host)
     except Exception:
-        proxy, changed, saved = "", False, ""
+        proxy, changed, saved, forced, bypass = "", False, "", "", False
+
+    # 用户强制指定线路，或域名在 NO_PROXY 里：只走那一条
+    if forced:
+        return [forced, "direct"] if forced == "proxy" and proxy else ["direct"]
+    if bypass:
+        return ["direct"]
 
     if changed:
         _probe_async()

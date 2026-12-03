@@ -128,6 +128,40 @@ def status_text(with_probe: bool = True) -> str:
     return "\n".join(lines)
 
 
+def forced_route() -> str:
+    """用户手写的强制线路，留空表示自动。"""
+    try:
+        import config
+
+        value = str(config.FORCE_ROUTE or "").strip().lower()
+    except Exception:
+        value = ""
+    return value if value in ("direct", "proxy") else ""
+
+
+def bypass_proxy(host: str) -> bool:
+    """NO_PROXY 里列出的域名永远直连。"""
+    host = (host or "").lower()
+    if not host:
+        return False
+    try:
+        import config
+
+        rules = config.NO_PROXY
+    except Exception:
+        rules = ""
+    for item in str(rules or "").replace(";", ",").split(","):
+        rule = item.strip().lower()
+        if not rule:
+            continue
+        if rule.startswith("*."):
+            if host.endswith(rule[1:]):
+                return True
+        elif host == rule or host.endswith("." + rule):
+            return True
+    return False
+
+
 def opener(route: str, extra_handlers=None):
     """按线路返回 urllib opener。
 

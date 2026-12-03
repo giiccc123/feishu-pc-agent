@@ -1332,8 +1332,17 @@ def _route_order(host: str) -> list[str]:
         import network
 
         has_proxy = bool(network.proxy_url())
+        forced = network.forced_route()
+        bypass = network.bypass_proxy(host)
     except Exception:
-        has_proxy = False
+        has_proxy, forced, bypass = False, "", False
+
+    if bypass:
+        return ["direct"]
+    if forced == "direct":
+        return ["direct"]
+    if forced == "proxy":
+        return ["proxy", "direct"] if has_proxy else ["direct"]
 
     cached = _ROUTE_CACHE.get(host)
     first = "direct"
